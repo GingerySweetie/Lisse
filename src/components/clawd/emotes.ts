@@ -63,7 +63,7 @@ export const CLAWD_EMOTE_META: ClawdEmoteMeta[] = [
   { id: 'birthday', name: "生日快乐", tag: "Birthday", desc: "挥手雀跃 · 派对帽随身摆动 · 蜡烛火苗 · 八色纸屑纷飞" },
   { id: 'spring', name: "新年快乐", tag: "春节 · Spring Festival", desc: "拱手作揖 · 灯笼带流苏摇曳 · 菱形福字脉动 · 金币纷落" },
   { id: 'mid-autumn', name: "中秋快乐", tag: "中秋 · Mid-Autumn", desc: "举饼望月 · 玉兔轻浮于月轮 · 星辰闪烁 · 眼神追月" },
-  { id: 'dragon-boat', name: "端午安康", tag: "端午 · Dragon Boat", desc: "坐镇龙舟 · 双桨破浪 · 船身起伏 · 龙首龙尾 · 粽子飘香 · 青巾束发" },
+  { id: 'dragon-boat', name: "端午快乐", tag: "端午 · Dragon Boat", desc: "坐镇龙舟 · 双桨破浪 · 船身起伏 · 龙首龙尾 · 粽子飘香 · 青巾束发" },
   { id: 'christmas', name: "圣诞快乐", tag: "圣诞 · Christmas", desc: "圣诞帽绒球摆动 · 雪花飘落 · 圣诞树星灯闪烁 · 红绿围巾" },
   { id: 'halloween', name: "万圣节", tag: "万圣节 · Halloween", desc: "悬浮飘动 · 女巫帽 · 橙瞳幽光 · 南瓜灯脉动 · 幽灵游荡 · 蝙蝠掠过" },
   { id: 'new-year', name: "元旦快乐", tag: "元旦 · New Year", desc: "举臂欢呼 · 三色烟花绽放 · 2026 跨年 · 张嘴大笑" },

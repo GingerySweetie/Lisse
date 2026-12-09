@@ -59,7 +59,7 @@ export type ClawdStickerMeta = {
 
 export const CLAWD_STICKER_META: ClawdStickerMeta[] = [
   { id: 'dl-hello', file: 'hello.gif', name: '你好，世界', tag: 'hello, world', group: '开工', when: '打招呼、hello world' },
-  { id: 'dl-thinking', file: 'thinking.gif', name: '思考中', tag: 'Thinking', group: '开工', when: '等她开口、回复还在生成' },
+  { id: 'dl-thinking', file: 'thinking.gif', name: '思考中', tag: 'Thinking', group: '开工', when: '等他开口、回复还在生成' },
   { id: 'dl-ultrathink', file: 'ultrathink.gif', name: '深度思考', tag: 'ultrathink', group: '开工', when: '长思考、深度思考开关' },
   { id: 'dl-plan', file: 'plan.gif', name: '计划模式', tag: 'Plan Mode', group: '开工', when: '先列计划、拆步骤' },
   { id: 'dl-todo', file: 'todo.gif', name: '待办清单', tag: 'Todo List', group: '开工', when: '待办、清单、勾掉一项' },
