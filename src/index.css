@@ -1538,6 +1538,16 @@
   list-style: none;
 }
 
+.chat-jump-target {
+  border-radius: 12px;
+  animation: chatJumpFlash 1.8s ease;
+}
+
+@keyframes chatJumpFlash {
+  0% { background: hsla(268, 42%, 74%, 0.45); }
+  100% { background: transparent; }
+}
+
 .chat-load-older {
   display: flex;
   justify-content: center;

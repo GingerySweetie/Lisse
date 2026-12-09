@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
 import { db, getSettings, saveSettings } from '../db';
@@ -75,6 +75,8 @@ const CHAT_RENDER_CHUNK = 40;
 export default function ChatPage() {
   const { conversationId } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const jumpId = searchParams.get('at');
 
   const conversation = useLiveQuery(
     () => (conversationId ? db.conversations.get(conversationId) : undefined),
@@ -243,6 +245,21 @@ export default function ChatPage() {
     }
     setBranch(getActiveBranchFromMessages(conversation, allMessages));
   }, [conversationId, conversation, allMessages]);
+
+  // Search result ?at= may point at a message on another branch. Switch
+  // the leaf once so that row is actually in the painted path.
+  const jumpSwitchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!jumpId || !conversationId || allMessages === undefined) return;
+    if (branch.some((m) => m.id === jumpId)) return;
+    if (!allMessages.some((m) => m.id === jumpId)) return;
+    if (jumpSwitchRef.current === jumpId) return;
+    jumpSwitchRef.current = jumpId;
+    void switchSibling({
+      conversationId,
+      newActiveMessageId: jumpId,
+    });
+  }, [jumpId, conversationId, allMessages, branch]);
 
   // Drop stream fallbacks once Dexie painted content (adjust-during-render).
   const streamBodyNeedsClean = Object.keys(streamBodyById).some((id) => {
@@ -704,6 +721,35 @@ export default function ChatPage() {
     }
     return -1;
   }, [branch, visibleCount]);
+
+  // Older hits sit above the render window. Mount through that row before
+  // scrolling, otherwise the target node is not in the DOM.
+  const jumpIdx = jumpId ? branch.findIndex((m) => m.id === jumpId) : -1;
+  if (
+    jumpId &&
+    jumpIdx >= 0 &&
+    conversationId &&
+    branch.length - jumpIdx > visibleCount
+  ) {
+    setVisibleWindow({
+      conversationId,
+      count: branch.length - jumpIdx,
+    });
+  }
+
+  const jumpedRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!jumpId || jumpedRef.current === jumpId) return;
+    const root = scrollRef.current;
+    if (!root) return;
+    const el = root.querySelector<HTMLElement>(
+      `[data-mid="${CSS.escape(jumpId)}"]`,
+    );
+    if (!el) return;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('chat-jump-target');
+    jumpedRef.current = jumpId;
+  }, [jumpId, branch, visibleCount]);
 
   // Leaf-icon function menu: pickers / accent / export all live behind
   // it. Defaults closed.
