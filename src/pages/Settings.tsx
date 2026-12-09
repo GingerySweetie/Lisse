@@ -103,7 +103,17 @@ function ClawdPetSettings() {
     <section className="endpoint-card mt-4">
       <h3 className="endpoint-card-title">Clawd 桌宠</h3>
       <p className="mt-1 text-xs text-ink-500">
-        右下角的小螃蟹会跟着页面和理理酱的回复变动作。全部表情、预览和情境说明在{' '}
+        右下角的小螃蟹会跟着你打开的页面变表情，也会对理理酱的回复做出反应。
+        可拖动；右键（或长按菜单）可暂藏 30 分钟。表情来自{' '}
+        <a
+          href="https://github.com/xixicc186/clawd-emotes-skill"
+          target="_blank"
+          rel="noreferrer"
+          className="text-lavender-700 underline decoration-lavender-300 underline-offset-2"
+        >
+          clawd-emotes-skill
+        </a>
+        。预览在{' '}
         <Link
           to="/clawd"
           className="text-lavender-700 underline decoration-lavender-300 underline-offset-2"
