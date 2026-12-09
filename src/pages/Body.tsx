@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Capacitor } from '@capacitor/core';
@@ -37,11 +38,21 @@ import {
 } from '../services/health-roast';
 import { schedulePeriodReminders } from '../lib/native/notifications';
 import {
-  addPeriodStart,
-  daysBetween,
-  deletePeriodEntry,
+  buildOvulationRecords,
+  buildPeriodRecords,
+  formatSpan,
   isoDate,
+  phaseVoiceLines,
+  previewPeriodEntries,
+  resolveActivePhase,
+  shortDate,
+  addPeriodStart,
+  deletePeriodEntry,
+  setPeriodEnd,
   summarizeCycle,
+  type OvulationRecord,
+  type PeriodRecord,
+  type PhaseVoiceLine,
 } from '../lib/period';
 import { addWeight } from '../lib/weight';
 import type { HealthComment, PeriodEntry, Persona, WeightEntry } from '../types';
@@ -199,7 +210,6 @@ const DEMO = {
     ],
     windowH: 8.5,
   },
-  period: { cycle: 28, day: 3, nextDays: 25, todayIndex: 5 },
   weight: {
     current: 61.5,
     history: [62.4, 62.1, 62.3, 61.8, 61.9, 61.6, 61.5],
@@ -762,17 +772,16 @@ export default function BodyPage() {
               needsAuth={sleepNeedsAuth}
               onConnect={handleConnectSleep}
             />
-            {hasRealPeriod ? (
-              <RealPeriodCard
-                entries={periodEntries ?? []}
-                onAdd={() => setPeriodSheet(true)}
-              />
-            ) : (
-              <PeriodCard
-                data={data.period}
-                onAdd={() => setPeriodSheet(true)}
-              />
-            )}
+            <CycleCard
+              entries={
+                hasRealPeriod
+                  ? (periodEntries ?? [])
+                  : previewPeriodEntries(isoDate(new Date()))
+              }
+              preview={!hasRealPeriod}
+              personas={personas ?? []}
+              onAdd={() => setPeriodSheet(true)}
+            />
             <WeightCard
               data={
                 (weightEntries ?? []).length > 0
@@ -926,19 +935,21 @@ export default function BodyPage() {
         </button>
       </div>
 
-      {periodSheet && (
+      {periodSheet && createPortal(
         <PeriodSheet
           entries={periodEntries ?? []}
           onClose={() => setPeriodSheet(false)}
-        />
+        />,
+        document.body,
       )}
-      {hcDiagOpen && (
+      {hcDiagOpen && createPortal(
         <HcDiagSheet
           report={hcDiag}
           loading={hcDiagLoading}
           onRefresh={() => void openHcDiag()}
           onClose={() => setHcDiagOpen(false)}
-        />
+        />,
+        document.body,
       )}
       </div>{/* /pull translate wrapper */}
     </div>
@@ -1291,20 +1302,40 @@ function SleepCard({
   );
 }
 
-function PeriodCard({
-  data,
+const CYCLE_ROW_CAP = 3;
+
+function CycleCard({
+  entries,
+  preview,
+  personas,
   onAdd,
 }: {
-  data: typeof DEMO.period;
+  entries: PeriodEntry[];
+  preview?: boolean;
+  personas: Persona[];
   onAdd?: () => void;
 }) {
-  const cal = Array.from({ length: data.cycle }, (_, i) => {
-    const day = i + 1;
-    if (day >= 1 && day <= 3) return 'on';
-    if (day === data.todayIndex) return 'today';
-    if (day >= data.cycle - 2) return 'predict';
-    return '';
-  });
+  const today = isoDate(new Date());
+  const phase = resolveActivePhase(entries, today);
+  const summary = phase.summary;
+  const periods = buildPeriodRecords(entries, today, summary.avgPeriod);
+  const ovulations = buildOvulationRecords(entries, today, summary);
+  const lines = phaseVoiceLines(phase, today);
+  const stateLabel =
+    phase.kind === 'period'
+      ? `经期第 ${phase.day} 天`
+      : phase.kind === 'ovulation'
+        ? `排卵期第 ${phase.day} 天`
+        : summary.latestStart
+          ? summary.daysToNext <= 0
+            ? `应来 · 超过 ${-summary.daysToNext} 天`
+            : `周期第 ${summary.currentDay} 天`
+          : '还没有记录';
+  const nextLabel =
+    summary.daysToNext >= 0
+      ? `距下次约 ${summary.daysToNext} 天`
+      : `已超 ${-summary.daysToNext} 天`;
+
   return (
     <div className="wis-hcard">
       <div className="wis-hcard-head">
@@ -1315,7 +1346,9 @@ function PeriodCard({
           <Droplet size={16} strokeWidth={1.7} />
         </span>
         <span className="wis-hcard-label">经期</span>
-        <span className="wis-hcard-aside">周期 {data.cycle} 天</span>
+        <span className="wis-hcard-aside">
+          {preview ? '示例' : `周期 ${summary.avgCycle} 天`}
+        </span>
         {onAdd && (
           <button
             type="button"
@@ -1331,24 +1364,132 @@ function PeriodCard({
       </div>
       <div className="wis-period">
         <div className="wis-period-badge">
-          <span className="wis-period-day">{data.day}</span>
+          <span className="wis-period-day">
+            {summary.currentDay > 0 ? summary.currentDay : '–'}
+          </span>
           <span className="wis-period-lab">第 N 天</span>
         </div>
         <div className="wis-period-main">
-          <div className="wis-period-state">经期第 {data.day} 天</div>
+          <div className="wis-period-state">{stateLabel}</div>
           <div className="wis-period-sub">
-            流量渐弱 · 距下次约{' '}
-            <b style={{ color: 'var(--amber-text)' }}>{data.nextDays} 天</b> · 多喝温水
+            {phase.kind === 'ovulation' ? (
+              <>
+                排卵日 {shortDate(phase.record.peak)} ·{' '}
+                <b style={{ color: 'var(--amber-text)' }}>{nextLabel}</b>
+              </>
+            ) : summary.latestStart ? (
+              <>
+                最近开始 {shortDate(summary.latestStart)} ·{' '}
+                <b style={{ color: 'var(--amber-text)' }}>{nextLabel}</b>
+              </>
+            ) : (
+              '记下开始日之后，排卵期会按周期推出来'
+            )}
           </div>
         </div>
       </div>
-      <div className="wis-period-cal">
-        {cal.map((c, i) => (
-          <div key={i} className={`wis-cal-dot ${c}`.trim()}>
-            {i + 1}
+      <div className="wis-cycle-lists">
+        <div className="wis-cycle-block">
+          <div className="wis-cycle-label">经期记录</div>
+          {periods.slice(0, CYCLE_ROW_CAP).map((r) => (
+            <div
+              key={r.id}
+              className={`wis-cycle-row${r.todayDay > 0 ? ' now' : ''}`}
+              title={`${r.start}${r.end ? ` → ${r.end}` : ''}`}
+            >
+              <span className="wis-cycle-dot" />
+              <span className="wis-cycle-range">
+                {formatSpan(r.start, r.end, r.ongoing)}
+              </span>
+              <span className="wis-cycle-meta">{periodMeta(r)}</span>
+            </div>
+          ))}
+          {periods.length > CYCLE_ROW_CAP && (
+            <div className="wis-cycle-more">还有 {periods.length - CYCLE_ROW_CAP} 条</div>
+          )}
+          {phase.kind === 'period' && (
+            <PhaseVoices lines={lines} personas={personas} />
+          )}
+        </div>
+        <div className="wis-cycle-block">
+          <div className="wis-cycle-label">
+            排卵期
+            <span style={{ letterSpacing: 0, marginLeft: 8, fontStyle: 'italic' }}>
+              下次经期前 14 天
+            </span>
           </div>
-        ))}
+          {ovulations.length === 0 ? (
+            <div className="wis-cycle-empty">这次周期里推不出排卵期。</div>
+          ) : (
+            ovulations.slice(0, CYCLE_ROW_CAP).map((r) => (
+              <div
+                key={`${r.cycleStart}-${r.peak}`}
+                className={`wis-cycle-row ov${r.todayDay > 0 ? ' now' : ''}`}
+                title={`${r.start} → ${r.end}`}
+              >
+                <span className="wis-cycle-dot" />
+                <span className="wis-cycle-range">{formatSpan(r.start, r.end, false)}</span>
+                <span className="wis-cycle-meta">{ovulationMeta(r)}</span>
+              </div>
+            ))
+          )}
+          {ovulations.length > CYCLE_ROW_CAP && (
+            <div className="wis-cycle-more">
+              还有 {ovulations.length - CYCLE_ROW_CAP} 条
+            </div>
+          )}
+          {phase.kind === 'ovulation' && (
+            <PhaseVoices lines={lines} personas={personas} />
+          )}
+        </div>
       </div>
+    </div>
+  );
+}
+
+function periodMeta(r: PeriodRecord): string {
+  if (r.todayDay > 0) return `第 ${r.todayDay} 天`;
+  return `${r.dayCount} 天`;
+}
+
+function ovulationMeta(r: OvulationRecord): string {
+  const when = r.todayDay > 0 ? `第 ${r.todayDay} 天` : r.predicted ? '预计' : '已过';
+  return `${when} · 排卵日 ${shortDate(r.peak)}`;
+}
+
+function PhaseVoices({
+  lines,
+  personas,
+}: {
+  lines: PhaseVoiceLine[];
+  personas: Persona[];
+}) {
+  const byId = new Map(personas.map((p) => [p.id, p]));
+  const fallback: Record<string, { name: string; color: string }> = {
+    persona_ririchan: { name: '理理酱', color: '#B8A3CC' },
+    persona_rhema: { name: 'Rhema酱', color: '#7C69A0' },
+  };
+  return (
+    <div className="wis-cycle-voices">
+      {lines.map((line) => {
+        const persona = byId.get(line.personaId);
+        const fb = fallback[line.personaId];
+        return (
+          <div key={line.personaId} className="wis-cycle-voice">
+            <span
+              className="wis-cycle-voice-dot"
+              style={{ background: persona?.color ?? fb.color }}
+            />
+            <span
+              className="wis-cycle-voice-name"
+              style={{ color: persona?.color ?? fb.color }}
+            >
+              {persona?.name ?? fb.name}
+            </span>
+            <span className="wis-cycle-voice-text">{line.text}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1428,7 +1569,7 @@ function HcDiagSheet({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 50,
+        zIndex: 120,
         background: 'rgba(40,30,55,0.4)',
         display: 'flex',
         alignItems: 'flex-end',
@@ -1690,96 +1831,6 @@ function Sparkline({ data, h }: { data: number[]; h: number }) {
   );
 }
 
-// ─── Real period card + add sheet ─────────────────────────────────────
-
-function RealPeriodCard({
-  entries,
-  onAdd,
-}: {
-  entries: PeriodEntry[];
-  onAdd: () => void;
-}) {
-  const today = isoDate(new Date());
-  const summary = summarizeCycle(entries, today);
-  // Calendar window: avgCycle days starting from latest start.
-  const latest = summary.latestStart!;
-  const cal: { dayNum: number; iso: string; cls: string }[] = [];
-  for (let i = 0; i < summary.avgCycle; i++) {
-    const d = new Date(latest + 'T00:00:00');
-    d.setDate(d.getDate() + i);
-    const iso = isoDate(d);
-    let cls = '';
-    // Active period: within avgPeriod days of any logged startDate
-    const isOn = entries.some((e) => {
-      const dayDelta = daysBetween(e.startDate, iso);
-      const lenDays = e.endDate
-        ? daysBetween(e.startDate, e.endDate) + 1
-        : summary.avgPeriod;
-      return dayDelta >= 0 && dayDelta < lenDays;
-    });
-    if (isOn) cls = 'on';
-    if (iso === today) cls = 'today';
-    if (iso === summary.predictedNext) cls = cls === 'today' ? 'today' : 'predict';
-    cal.push({ dayNum: i + 1, iso, cls });
-  }
-
-  const stateLabel =
-    summary.currentDay <= summary.avgPeriod
-      ? `经期第 ${summary.currentDay} 天`
-      : summary.daysToNext <= 0
-        ? `应来 · 超过 ${-summary.daysToNext} 天`
-        : `周期第 ${summary.currentDay} 天`;
-  const nextLabel =
-    summary.daysToNext >= 0
-      ? `距下次约 ${summary.daysToNext} 天`
-      : `已超 ${-summary.daysToNext} 天`;
-
-  return (
-    <div className="wis-hcard">
-      <div className="wis-hcard-head">
-        <span
-          className="wis-hcard-ic"
-          style={{ background: 'var(--amber-100)', color: 'var(--amber-text)' }}
-        >
-          <Droplet size={16} strokeWidth={1.7} />
-        </span>
-        <span className="wis-hcard-label">经期</span>
-        <span className="wis-hcard-aside">周期 {summary.avgCycle} 天</span>
-        <button
-          type="button"
-          onClick={onAdd}
-          className="icon-btn"
-          style={{ marginLeft: 6 }}
-          aria-label="记一笔"
-          title="记一笔"
-        >
-          <Plus size={14} />
-        </button>
-      </div>
-      <div className="wis-period">
-        <div className="wis-period-badge">
-          <span className="wis-period-day">{summary.currentDay}</span>
-          <span className="wis-period-lab">第 N 天</span>
-        </div>
-        <div className="wis-period-main">
-          <div className="wis-period-state">{stateLabel}</div>
-          <div className="wis-period-sub">
-            最近开始 {summary.latestStart} ·{' '}
-            <b style={{ color: 'var(--amber-text)' }}>{nextLabel}</b>
-          </div>
-        </div>
-      </div>
-      <div className="wis-period-cal">
-        {cal.map((c) => (
-          <div key={c.iso} className={`wis-cal-dot ${c.cls}`.trim()}>
-            {c.dayNum}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function PeriodSheet({
   entries,
   onClose,
@@ -1813,13 +1864,20 @@ function PeriodSheet({
     await deletePeriodEntry(id);
   }
 
+  async function handleEnd(id: string, endDate: string) {
+    if (!endDate || endDate > today) return;
+    const entry = entries.find((e) => e.id === id);
+    if (!entry || endDate < entry.startDate) return;
+    await setPeriodEnd(id, endDate);
+  }
+
   return (
     <div
       onClick={onClose}
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 60,
+        zIndex: 120,
         background: 'rgba(60,30,50,0.25)',
         backdropFilter: 'blur(4px)',
         display: 'flex',
@@ -1962,9 +2020,9 @@ function PeriodSheet({
                       marginBottom: 6,
                     }}
                   >
-                    <span style={{ fontSize: 13, color: '#643040', flex: 1 }}>
+                    <span style={{ fontSize: 13, color: '#643040', flex: 1, minWidth: 0 }}>
                       {e.startDate}
-                      {e.endDate && (
+                      {e.endDate ? (
                         <span
                           style={{
                             color: 'rgba(100,48,64,0.6)',
@@ -1974,6 +2032,26 @@ function PeriodSheet({
                         >
                           → {e.endDate}
                         </span>
+                      ) : (
+                        <input
+                          type="date"
+                          aria-label={`${e.startDate} 的结束日`}
+                          min={e.startDate}
+                          max={today}
+                          defaultValue={today < e.startDate ? e.startDate : today}
+                          onChange={(ev) => void handleEnd(e.id, ev.target.value)}
+                          title="标上结束日"
+                          style={{
+                            marginLeft: 8,
+                            fontSize: 12,
+                            padding: '3px 6px',
+                            border: '1px solid rgba(232,161,75,0.35)',
+                            borderRadius: 8,
+                            background: '#fff',
+                            color: '#643040',
+                            maxWidth: 148,
+                          }}
+                        />
                       )}
                     </span>
                     <button

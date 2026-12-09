@@ -15,6 +15,7 @@ import { type ChatTurn } from '../api';
 import { thinkingOptsFromEndpoint } from '../api/thinking';
 import {
   resolveThinkingEffort,
+  wantsCycleContext,
   wantsHealthContext,
 } from './thinking-policy';
 import {
@@ -29,6 +30,7 @@ import { runToolLoop } from './tools/loop';
 import { buildGroupTurns, groupAwarenessSnippet } from './group';
 import { formatStatusBlock } from './behavior';
 import { formatHealthContextBlock } from './health-context';
+import { formatCycleContextBlock } from './period';
 import { parseArtifacts } from './artifacts';
 import {
   applyInjectionReceipt,
@@ -792,6 +794,14 @@ async function streamAssistant(args: {
       if (healthBlock) volatileParts.push(healthBlock);
     } catch { /* health data missing — skip silently */ }
   }
+  // Cycle tone is date-stable within a phase, but only present on
+  // 经期 / 排卵期 days (or when she asks). Off those days this is empty.
+  try {
+    const cycleBlock = await formatCycleContextBlock({
+      quiet: wantsCycleContext(lastUserText),
+    });
+    if (cycleBlock) volatileParts.push(cycleBlock);
+  } catch { /* period log missing — skip silently */ }
   const statusBlock = formatStatusBlock();
   if (statusBlock) volatileParts.push(statusBlock);
 

@@ -22,6 +22,8 @@ const DEEP_RE =
 const HEALTH_RE =
   /步数|走路|走了多少|心率|心跳|睡眠|睡得|失眠|熬夜|健康|体重|运动|锻炼|配速|卡路里/;
 
+const CYCLE_RE = /经期|排卵|大姨妈|姨妈|生理期|月经|周期/;
+
 export function classifyChatDepth(userText: string): ChatDepth {
   const t = userText.trim();
   if (!t || t.startsWith('[nudge]')) return 'casual';
@@ -40,6 +42,11 @@ export function classifyChatDepth(userText: string): ChatDepth {
 
 export function wantsHealthContext(userText: string): boolean {
   return HEALTH_RE.test(userText.trim());
+}
+
+/** She asked about the cycle on a day that may not be 经期 / 排卵期. */
+export function wantsCycleContext(userText: string): boolean {
+  return CYCLE_RE.test(userText.trim());
 }
 
 /**
