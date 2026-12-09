@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { type ChatTurn } from '../api';
 import { thinkingOptsFromEndpoint } from '../api/thinking';
@@ -33,6 +34,8 @@ import type { Attachment, Message, ToolCallRecord } from '../types';
 
 export default function ConsultChatPage() {
   const [convId, setConvId] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const jumpId = searchParams.get('at');
   const [listOpen, setListOpen] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -174,11 +177,33 @@ export default function ConsultChatPage() {
       : []),
   ];
 
+  const holdJumpScrollRef = useRef(false);
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
+    // Search jump already placed the viewport; don't snap back to the bottom
+    // on that same paint.
+    if (holdJumpScrollRef.current) {
+      holdJumpScrollRef.current = false;
+      return;
+    }
     el.scrollTop = el.scrollHeight;
   }, [view.length, streamingText, streamingThinking]);
+
+  const jumpedRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!jumpId || jumpedRef.current === jumpId) return;
+    const root = scrollerRef.current;
+    if (!root) return;
+    const el = root.querySelector<HTMLElement>(
+      `[data-mid="${CSS.escape(jumpId)}"]`,
+    );
+    if (!el) return;
+    holdJumpScrollRef.current = true;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('chat-jump-target');
+    jumpedRef.current = jumpId;
+  }, [jumpId, view]);
 
   async function handleSend(text: string, attachments: Attachment[]) {
     if (!conv || loading) return;
@@ -533,6 +558,7 @@ export default function ConsultChatPage() {
             return (
               <div
                 key={msg.id}
+                data-mid={msg.id}
                 className="consult-msg-row"
                 style={{
                   marginBottom: msg.role === 'user' ? 14 : 20,
