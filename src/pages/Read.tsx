@@ -24,6 +24,7 @@ import {
   updateReadingPosition,
 } from '../lib/books';
 import { sendMessage, letPersonaSpeak } from '../lib/chat';
+import { styleIdForPersona } from '../lib/persona-style';
 import { getActiveBranch } from '../lib/branch';
 import PersonaPicker from '../components/PersonaPicker';
 import StylePicker from '../components/StylePicker';
@@ -52,7 +53,7 @@ export default function ReadPage() {
     [],
   );
 
-  const personas = useLiveQuery(() => db.personas.toArray(), [], []);
+  const personas = useLiveQuery(() => db.personas.toArray(), []);
   const styles = useLiveQuery(() => db.writingStyles.toArray(), [], []);
   const endpoints = useLiveQuery(() => db.endpoints.toArray(), [], []);
   const settings = useLiveQuery(() => getSettings(), [], null);
@@ -74,17 +75,26 @@ export default function ReadPage() {
         ? settings.defaultModel
         : ep.chatModels[0] ?? null;
     setModel(m);
-    setPersonaId(conversation?.personaId ?? settings.defaultPersonaId);
-    // Single source of truth: settings.defaultStyleId. The old
-    // conversation.styleId fallback pinned the first style ever used
-    // in this conversation forever.
-    setStyleId(settings.defaultStyleId);
-  }, [endpoints, settings, conversation]);
+    const activePersonaId = conversation?.personaId ?? settings.defaultPersonaId;
+    setPersonaId(activePersonaId);
+    if (activePersonaId && !personas) return;
+    const persona = activePersonaId
+      ? personas?.find((p) => p.id === activePersonaId)
+      : undefined;
+    setStyleId(styleIdForPersona(persona, settings.defaultStyleId));
+  }, [endpoints, settings, conversation, personas]);
 
   function selectedPersona() {
     if (!personaId) return undefined;
     return personas?.find((p) => p.id === personaId);
   }
+  function styleFor(id: string | null | undefined) {
+    const persona = id ? personas?.find((p) => p.id === id) : undefined;
+    const sid = styleIdForPersona(persona, settings?.defaultStyleId);
+    if (!sid) return undefined;
+    return styles?.find((s) => s.id === sid);
+  }
+
   function selectedStyle() {
     if (!styleId) return undefined;
     return styles?.find((s) => s.id === styleId);
@@ -238,7 +248,6 @@ export default function ReadPage() {
             defaultEndpointId: ep.id,
             defaultModel: model,
             defaultPersonaId: personaId,
-            defaultStyleId: styleId,
           });
 
           setStreamingId(null);
@@ -309,7 +318,6 @@ export default function ReadPage() {
       defaultEndpointId: ep.id,
       defaultModel: model,
       defaultPersonaId: personaId,
-      defaultStyleId: styleId,
     });
 
     setComposer('');
@@ -340,7 +348,7 @@ export default function ReadPage() {
       endpoint: ep,
       model,
       persona: speaker,
-      style: selectedStyle(),
+      style: styleFor(speaker.id),
       groupOthers: others.length > 0 ? others : undefined,
       signal: controller.signal,
       onDelta: (delta, assistantId) => {
@@ -443,7 +451,14 @@ export default function ReadPage() {
             styleId={styleId}
             onChange={async (id) => {
               setStyleId(id);
-              await saveSettings({ defaultStyleId: id });
+              if (personaId) {
+                await db.personas.update(personaId, {
+                  styleId: id,
+                  updatedAt: Date.now(),
+                });
+              } else {
+                await saveSettings({ defaultStyleId: id });
+              }
             }}
           />
           <EndpointPicker

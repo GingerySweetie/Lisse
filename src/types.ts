@@ -434,6 +434,11 @@ export interface Persona {
   systemPrompt: string;
   /** Free-form notes for the user; not sent to the model. */
   notes?: string;
+  /**
+   * Writing style used whenever this persona speaks.
+   * Absent = follow the global default. Null = no style block.
+   */
+  styleId?: string | null;
   /** Built-in personas can't be deleted, only edited. */
   builtin?: boolean;
   createdAt: number;
@@ -441,9 +446,9 @@ export interface Persona {
 }
 
 /**
- * Writing style. Independent of persona — styles shape register/format
- * (concise / explanatory / formal / literary), persona shapes identity.
- * Both prompts get composed into the final system prompt.
+ * Writing style. Shapes register/format. A persona may pin her own
+ * styleId; otherwise chats use the global default. Both prompts get
+ * composed into the final system prompt.
  */
 export interface WritingStyle {
   id: string;
