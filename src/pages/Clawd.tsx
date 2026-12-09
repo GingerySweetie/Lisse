@@ -102,15 +102,17 @@ export default function ClawdPage() {
 
             <div className="mt-5">
               <div className="clawd-page-stage" aria-hidden={false}>
-                {sticker ? (
-                  <img src={stickerUrl(sticker.id)} alt={sticker.name} />
-                ) : svg ? (
-                  <div
-                    dangerouslySetInnerHTML={{
-                      __html: getClawdSvg(svg.id),
-                    }}
-                  />
-                ) : null}
+                <div className="clawd-emote-frame">
+                  {sticker ? (
+                    <img src={stickerUrl(sticker.id)} alt={sticker.name} />
+                  ) : svg ? (
+                    <div
+                      dangerouslySetInnerHTML={{
+                        __html: getClawdSvg(svg.id),
+                      }}
+                    />
+                  ) : null}
+                </div>
               </div>
               <p className="mt-3 text-center text-sm text-ink-900">
                 {sticker?.name ?? svg?.name ?? pick}
@@ -242,7 +244,7 @@ function EmoteButton({
       aria-pressed={pressed}
       onClick={onClick}
     >
-      {children}
+      <span className="clawd-emote-frame">{children}</span>
       <span className="text-[12px] text-ink-900">{label}</span>
       <span className="text-[10px] leading-tight text-ink-500">{hint}</span>
     </button>
