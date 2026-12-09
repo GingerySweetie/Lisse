@@ -19,6 +19,7 @@ import {
 import { CONSULT, resolveConsultSystemPrompt } from '../lib/consult-theme';
 import { newId } from '../lib/id';
 import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
+import { withActiveWork, withChatStream } from '../lib/stream-activity';
 import { availableTools } from '../lib/tools';
 import { runToolLoop } from '../lib/tools/loop';
 import type { Attachment, Message, ToolCallRecord } from '../types';
@@ -35,7 +36,17 @@ export default function ConsultChatPage() {
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    ensureActiveConsultConversation().then((c) => setConvId(c.id));
+    let cancelled = false;
+    // Creating the session row is a real IndexedDB write. Hold service-worker
+    // reloads until it finishes — a reload mid-write has wiped the whole DB
+    // on Android WebView.
+    void withActiveWork(async () => {
+      const c = await ensureActiveConsultConversation();
+      if (!cancelled) setConvId(c.id);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -128,8 +139,10 @@ export default function ConsultChatPage() {
   }
 
   async function handleNewConversation() {
-    const fresh = await createConsultConversation({ copyFrom: conv });
-    switchConversation(fresh.id);
+    await withActiveWork(async () => {
+      const fresh = await createConsultConversation({ copyFrom: conv });
+      switchConversation(fresh.id);
+    });
   }
 
   const persona = personaId
@@ -178,6 +191,9 @@ export default function ConsultChatPage() {
       return;
     }
 
+    // Normal chat registers this so an update reload waits. Consult did not,
+    // so the reload cut IndexedDB mid-write and the WebView came back empty.
+    await withChatStream(async () => {
     const now = Date.now();
     const parentId = view.at(-1)?.id ?? null;
 
@@ -407,6 +423,7 @@ export default function ConsultChatPage() {
       clearStreaming();
       setLoading(false);
     }
+    });
   }
 
   function handleAbort() {

@@ -19,6 +19,7 @@ import {
   type ConversationFormat,
 } from '../lib/export';
 import { relativeTime } from '../lib/format';
+import { withActiveWork } from '../lib/stream-activity';
 import type { Conversation } from '../types';
 
 interface Props {
@@ -79,10 +80,12 @@ export default function ConsultConversationList({
   }
 
   async function handleNew() {
-    const current = conversations?.find((c) => c.id === activeId) ?? null;
-    const conv = await createConsultConversation({ copyFrom: current });
-    onSelect(conv.id);
-    onClose();
+    await withActiveWork(async () => {
+      const current = conversations?.find((c) => c.id === activeId) ?? null;
+      const conv = await createConsultConversation({ copyFrom: current });
+      onSelect(conv.id);
+      onClose();
+    });
   }
 
   async function handleDeleteSelected() {
@@ -96,21 +99,26 @@ export default function ConsultConversationList({
     setBusy(true);
     try {
       const ids = [...selected];
-      for (const id of ids) {
-        await deleteConversation(id);
-      }
-      const remaining = (await listConsultConversations()).filter(
-        (c) => !ids.includes(c.id),
-      );
-      if (activeId && ids.includes(activeId)) {
-        if (remaining.length > 0) {
-          setActiveConsultConversationId(remaining[0].id);
-          onDeletedActive(remaining[0].id);
-        } else {
-          const fresh = await createConsultConversation();
-          onDeletedActive(fresh.id);
+      await withActiveWork(async () => {
+        for (const id of ids) {
+          const row = await db.conversations.get(id);
+          // Only consult sessions. A bad index hit must not delete main chats.
+          if (!row || row.room !== 'consult') continue;
+          await deleteConversation(id);
         }
-      }
+        const remaining = (await listConsultConversations()).filter(
+          (c) => !ids.includes(c.id),
+        );
+        if (activeId && ids.includes(activeId)) {
+          if (remaining.length > 0) {
+            setActiveConsultConversationId(remaining[0].id);
+            onDeletedActive(remaining[0].id);
+          } else {
+            const fresh = await createConsultConversation();
+            onDeletedActive(fresh.id);
+          }
+        }
+      });
       exitSelect();
     } finally {
       setBusy(false);

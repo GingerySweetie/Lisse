@@ -68,11 +68,33 @@ export default function UpdateBanner() {
     },
   });
 
+  function postponeUpdate() {
+    autoApplyStarted = false;
+    setBackupPhase('idle');
+    window.setTimeout(() => {
+      if (autoApplyStarted) return;
+      autoApplyStarted = true;
+      void backupThenReload();
+    }, 2000);
+  }
+
+  /** Block until consult/chat writes finish. Never reload on top of them. */
+  async function waitUntilIdle(): Promise<boolean> {
+    const deadline = Date.now() + 15 * 60 * 1000;
+    while (hasActiveWork()) {
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return true;
+  }
+
   async function backupThenReload() {
     setBackupPhase('waiting');
-    // Wait out chat streams + import/export so reload can't truncate writes.
-    for (let i = 0; i < 180 && hasActiveWork(); i++) {
-      await new Promise((r) => setTimeout(r, 500));
+    // Consult sends used to skip this guard, so an update reload landed
+    // mid-write and Android WebView came back with an empty IndexedDB.
+    if (!(await waitUntilIdle())) {
+      postponeUpdate();
+      return;
     }
 
     // Refresh the localStorage sentinel BEFORE reload so a post-update
@@ -106,6 +128,11 @@ export default function UpdateBanner() {
 
     setBackupPhase(backupOk ? 'done' : 'backup-failed');
     await new Promise((r) => setTimeout(r, backupOk ? 350 : 1200));
+    // A consult turn may have started during the backup itself.
+    if (!(await waitUntilIdle())) {
+      postponeUpdate();
+      return;
+    }
     await updateServiceWorker(true);
   }
 

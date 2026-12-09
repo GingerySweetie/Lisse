@@ -31,3 +31,23 @@ export function endActiveWork(): void {
 export function hasActiveWork(): boolean {
   return activeWork > 0 || activeStreams > 0;
 }
+
+/** Hold the service-worker reload until `fn` finishes, including its writes. */
+export async function withChatStream<T>(fn: () => Promise<T>): Promise<T> {
+  beginChatStream();
+  try {
+    return await fn();
+  } finally {
+    endChatStream();
+  }
+}
+
+/** Same guard for deletes / creates that are not a model stream. */
+export async function withActiveWork<T>(fn: () => Promise<T>): Promise<T> {
+  beginActiveWork();
+  try {
+    return await fn();
+  } finally {
+    endActiveWork();
+  }
+}
