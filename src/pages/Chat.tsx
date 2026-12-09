@@ -37,6 +37,7 @@ import { emitClawd } from '../lib/clawd/bus';
 import { beginChatStream, endChatStream } from '../lib/stream-activity';
 import { createStreamUiBatcher } from '../lib/stream-ui';
 import { getBedroomTheme } from '../lib/bedroom-themes';
+import { styleIdForPersona } from '../lib/persona-style';
 import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
 import { afterkiss, useAfterKiss } from '../lib/afterkiss';
 import type { Attachment, Conversation, Message } from '../types';
@@ -95,7 +96,7 @@ export default function ChatPage() {
 
   const settings = useLiveQuery(() => getSettings(), [], null);
   const endpoints = useLiveQuery(() => db.endpoints.toArray(), [], []);
-  const personas = useLiveQuery(() => db.personas.toArray(), [], []);
+  const personas = useLiveQuery(() => db.personas.toArray(), []);
   const styles = useLiveQuery(() => db.writingStyles.toArray(), [], []);
 
   const [endpointId, setEndpointId] = useState<string | null>(null);
@@ -153,12 +154,14 @@ export default function ChatPage() {
 
   useEffect(() => {
     if (!settings) return;
-    // settings.defaultStyleId is the single source of truth.
-    // We used to fall back to conversation.styleId, but that pinned the
-    // first style she ever used in this conversation forever — changing
-    // the global default on /styles wouldn't visibly do anything in chat.
-    setStyleId(settings.defaultStyleId);
-  }, [settings]);
+    // A persona's own style wins. Personas that never picked one still
+    // follow the global default, so switching her actually changes the voice.
+    if (personaId && !personas) return;
+    const persona = personaId
+      ? personas?.find((p) => p.id === personaId)
+      : undefined;
+    setStyleId(styleIdForPersona(persona, settings.defaultStyleId));
+  }, [settings, personaId, personas]);
 
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState('');
@@ -398,6 +401,13 @@ export default function ChatPage() {
     return personas?.find((p) => p.id === personaId);
   }
 
+  function styleFor(id: string | null | undefined) {
+    const persona = id ? personas?.find((p) => p.id === id) : undefined;
+    const sid = styleIdForPersona(persona, settings?.defaultStyleId);
+    if (!sid) return undefined;
+    return styles?.find((s) => s.id === sid);
+  }
+
   function selectedStyle() {
     if (!styleId) return undefined;
     return styles?.find((s) => s.id === styleId);
@@ -525,7 +535,7 @@ export default function ChatPage() {
             endpoint: epToUse,
             model: modelToUse,
             persona: speaker,
-            style: selectedStyle(),
+            style: styleFor(speaker.id),
             groupOthers: speakerOthers.length > 0 ? speakerOthers : undefined,
             signal: controller.signal,
             onDelta: (delta, assistantId) => {
@@ -547,7 +557,6 @@ export default function ChatPage() {
         defaultEndpointId: ep.id,
         defaultModel: model,
         defaultPersonaId: personaId,
-        defaultStyleId: styleId,
       });
     } catch (e) {
       if (!controller.signal.aborted) {
@@ -993,9 +1002,16 @@ export default function ChatPage() {
               styleId={styleId}
               onChange={async (id) => {
                 setStyleId(id);
-                // Single source of truth: writing here updates everywhere
-                // (Styles page UseStyle dropdown, every other chat tab).
-                await saveSettings({ defaultStyleId: id });
+                // Stick to this persona so the next chat with someone else
+                // doesn't inherit her voice. No persona: keep the global default.
+                if (personaId) {
+                  await db.personas.update(personaId, {
+                    styleId: id,
+                    updatedAt: Date.now(),
+                  });
+                } else {
+                  await saveSettings({ defaultStyleId: id });
+                }
               }}
             />
           </MenuRow>

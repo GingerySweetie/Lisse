@@ -19,6 +19,7 @@ import {
 } from '../lib/consult-conversations';
 import { CONSULT, resolveConsultSystemPrompt } from '../lib/consult-theme';
 import { newId } from '../lib/id';
+import { styleIdForPersona } from '../lib/persona-style';
 import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
 import { withActiveWork, withChatStream } from '../lib/stream-activity';
 import { createStreamUiBatcher } from '../lib/stream-ui';
@@ -70,7 +71,7 @@ export default function ConsultChatPage() {
 
   const settings = useLiveQuery(() => getSettings(), [], null);
   const endpoints = useLiveQuery(() => db.endpoints.toArray(), [], []);
-  const personas = useLiveQuery(() => db.personas.toArray(), [], []);
+  const personas = useLiveQuery(() => db.personas.toArray(), []);
   const styles = useLiveQuery(() => db.writingStyles.toArray(), [], []);
 
   const [endpointId, setEndpointId] = useState<string | null>(null);
@@ -109,9 +110,12 @@ export default function ConsultChatPage() {
 
   useEffect(() => {
     if (!settings) return;
-    // Consult: prefer this session's style, then global default.
-    setStyleId(conv?.styleId ?? settings.defaultStyleId);
-  }, [settings, conv?.styleId]);
+    if (personaId && !personas) return;
+    const persona = personaId
+      ? personas?.find((p) => p.id === personaId)
+      : undefined;
+    setStyleId(styleIdForPersona(persona, settings.defaultStyleId));
+  }, [settings, personaId, personas]);
 
   const storedMessages = useLiveQuery(
     () =>
@@ -261,7 +265,11 @@ export default function ConsultChatPage() {
       defaultEndpointId: ep.id,
       defaultModel: sendModel,
       personaId: personaId ?? undefined,
-      styleId: styleId ?? conv.styleId ?? liveSettings.defaultStyleId ?? undefined,
+      styleId:
+        styleIdForPersona(
+          personaId ? personas?.find((p) => p.id === personaId) : undefined,
+          liveSettings.defaultStyleId,
+        ) ?? undefined,
       updatedAt: now,
       ...titlePatch,
     });
@@ -273,8 +281,10 @@ export default function ConsultChatPage() {
 
     const history = [...(storedMessages ?? []), userMessage];
     // Resolve style fresh each send so picker / settings changes always apply.
-    const activeStyleId =
-      styleId ?? conv.styleId ?? liveSettings.defaultStyleId ?? null;
+    const activeStyleId = styleIdForPersona(
+      personaId ? personas?.find((p) => p.id === personaId) : undefined,
+      liveSettings.defaultStyleId,
+    );
     const activeStyle = activeStyleId
       ? ((await db.writingStyles.get(activeStyleId)) ??
         styles?.find((s) => s.id === activeStyleId))
@@ -448,7 +458,6 @@ export default function ConsultChatPage() {
         defaultEndpointId: ep.id,
         defaultModel: sendModel,
         defaultPersonaId: personaId,
-        defaultStyleId: activeStyleId ?? styleId,
       });
     } catch (e) {
       if (!controller.signal.aborted) {

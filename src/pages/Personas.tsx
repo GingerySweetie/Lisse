@@ -22,6 +22,11 @@ export default function PersonasPage() {
     [],
     [],
   );
+  const styles = useLiveQuery(
+    () => db.writingStyles.orderBy('createdAt').toArray(),
+    [],
+    [],
+  );
   const [editing, setEditing] = useState<Persona | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -42,7 +47,7 @@ export default function PersonasPage() {
         <div className="mx-auto max-w-3xl">
           <div className="mb-4 flex items-center justify-between">
             <p className="text-sm text-ink-500">
-              人格 = 注入到每条对话开头的 system prompt。<br />
+              人格 = 注入到每条对话开头的 system prompt。每位人格可以有自己的写作风格，开她的新对话时用她的，而不是上一位的。<br />
               内置人格可以编辑但不能删除。
             </p>
             <button
@@ -58,7 +63,11 @@ export default function PersonasPage() {
           <ul className="flex flex-col gap-3">
             {personas?.map((p) => (
               <li key={p.id}>
-                <PersonaCard persona={p} onEdit={() => setEditing(p)} />
+                <PersonaCard
+                  persona={p}
+                  styleName={personaStyleLabel(p, styles ?? [])}
+                  onEdit={() => setEditing(p)}
+                />
               </li>
             ))}
           </ul>
@@ -78,7 +87,15 @@ export default function PersonasPage() {
   );
 }
 
-function PersonaCard({ persona, onEdit }: { persona: Persona; onEdit: () => void }) {
+function PersonaCard({
+  persona,
+  styleName,
+  onEdit,
+}: {
+  persona: Persona;
+  styleName?: string;
+  onEdit: () => void;
+}) {
   async function handleDelete() {
     if (!confirm(`删除人格"${persona.name}"？`)) return;
     await db.personas.delete(persona.id);
@@ -113,6 +130,7 @@ function PersonaCard({ persona, onEdit }: { persona: Persona; onEdit: () => void
             {preview && (
               <p className="mt-1 line-clamp-2 text-xs text-ink-500">{preview}</p>
             )}
+            <p className="mt-1 text-xs text-ink-500">风格 · {styleName ?? '跟随默认'}</p>
             {persona.notes && (
               <p className="mt-1 text-xs italic text-ink-500/70">
                 {persona.notes}
@@ -157,6 +175,12 @@ function PersonaEditor({
   const [color, setColor] = useState(persona?.color ?? COLORS[0]);
   const [systemPrompt, setSystemPrompt] = useState(persona?.systemPrompt ?? '');
   const [notes, setNotes] = useState(persona?.notes ?? '');
+  const [styleChoice, setStyleChoice] = useState(() => initialStyleChoice(persona));
+  const styles = useLiveQuery(
+    () => db.writingStyles.orderBy('createdAt').toArray(),
+    [],
+    [],
+  );
 
   async function handleSave() {
     if (!name.trim()) {
@@ -171,6 +195,7 @@ function PersonaEditor({
       color,
       systemPrompt,
       notes: notes.trim() || undefined,
+      ...styleField(styleChoice),
       builtin: persona?.builtin,
       createdAt: persona?.createdAt ?? now,
       updatedAt: now,
@@ -232,6 +257,23 @@ function PersonaEditor({
           </div>
 
           <label className="flex flex-col gap-1">
+            <span className="text-xs font-medium text-ink-500">写作风格</span>
+            <select
+              value={styleChoice}
+              onChange={(e) => setStyleChoice(e.target.value)}
+              className="rounded-lg border border-lavender-200 bg-white px-3 py-2 focus:border-lavender-300"
+            >
+              <option value="global">跟随全局默认</option>
+              <option value="none">不注入风格</option>
+              {styles?.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-ink-500">
               System Prompt
             </span>
@@ -276,4 +318,26 @@ function PersonaEditor({
       </div>
     </div>
   );
+}
+
+function initialStyleChoice(persona: Persona | null): string {
+  if (!persona || !Object.prototype.hasOwnProperty.call(persona, 'styleId')) {
+    return 'global';
+  }
+  return persona.styleId || 'none';
+}
+
+function styleField(choice: string): { styleId?: string | null } {
+  if (choice === 'global') return {};
+  if (choice === 'none') return { styleId: null };
+  return { styleId: choice };
+}
+
+function personaStyleLabel(
+  persona: Persona,
+  styles: { id: string; name: string }[],
+): string {
+  if (!Object.prototype.hasOwnProperty.call(persona, 'styleId')) return '跟随默认';
+  if (!persona.styleId) return '不注入风格';
+  return styles.find((s) => s.id === persona.styleId)?.name ?? '跟随默认';
 }
