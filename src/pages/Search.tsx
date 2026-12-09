@@ -3,13 +3,15 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ChevronLeft, Search as SearchIcon, X } from 'lucide-react';
 import { db } from '../db';
+import { setActiveConsultConversationId } from '../lib/consult-conversations';
 import { relativeTime } from '../lib/format';
 import type { Conversation, Message, Persona } from '../types';
 
 /**
  * 全对话搜索. 简单 substring (case-insensitive) 命中 messages.content,
- * 按 conversation 分组, 每条会话只露前 3 条匹配片段. 点会话条进去
- * /chat/:id. 没有索引 — 走 db.messages.filter() 全表扫, 几万条以内
+ * 按 conversation 分组, 每条会话只露前 3 条匹配片段. 点标题进会话,
+ * 点某一条片段则带 ?at=messageId 跳到那一条. 没有索引 — 走
+ * db.messages.filter() 全表扫, 几万条以内
  * 都 < 100ms 体感无延迟; 真上百万再考虑给 content 加 prefix index
  * 或 fts 库.
  */
@@ -258,7 +260,7 @@ export default function SearchPage() {
           >
             输关键词搜历史聊天.
             <br />
-            匹配的会话按最近时间排, 每段最多露 3 条片段.
+            匹配的会话按最近时间排, 每段最多露 3 条片段. 点片段跳到那一条.
           </div>
         )}
         {results.map((r) => (
@@ -266,7 +268,10 @@ export default function SearchPage() {
             key={r.conversation.id}
             data={r}
             needle={debounced}
-            onClick={() => navigate(`/chat/${r.conversation.id}`)}
+            onOpen={() => openConversation(navigate, r.conversation)}
+            onOpenHit={(messageId) =>
+              openConversation(navigate, r.conversation, messageId)
+            }
           />
         ))}
       </div>
@@ -274,21 +279,35 @@ export default function SearchPage() {
   );
 }
 
+function openConversation(
+  navigate: ReturnType<typeof useNavigate>,
+  conversation: Conversation,
+  messageId?: string,
+) {
+  const at = messageId ? `?at=${encodeURIComponent(messageId)}` : '';
+  if (conversation.room === 'consult') {
+    setActiveConsultConversationId(conversation.id);
+    navigate(`/consult/session${at}`);
+    return;
+  }
+  navigate(`/chat/${conversation.id}${at}`);
+}
+
 function ConversationResult({
   data,
   needle,
-  onClick,
+  onOpen,
+  onOpenHit,
 }: {
   data: ConversationHits;
   needle: string;
-  onClick: () => void;
+  onOpen: () => void;
+  onOpenHit: (messageId: string) => void;
 }) {
   const { conversation, persona, hits, totalHits } = data;
   const personaColor = persona?.color ?? '#a090a8';
   return (
-    <button
-      type="button"
-      onClick={onClick}
+    <div
       style={{
         width: '100%',
         display: 'block',
@@ -299,16 +318,24 @@ function ConversationResult({
         borderRadius: 14,
         padding: '12px 14px',
         marginBottom: 10,
-        cursor: 'pointer',
         fontFamily: 'inherit',
       }}
     >
-      <div
+      <button
+        type="button"
+        onClick={onOpen}
         style={{
           display: 'flex',
           alignItems: 'center',
           gap: 8,
           marginBottom: 8,
+          width: '100%',
+          background: 'none',
+          border: 'none',
+          padding: 0,
+          cursor: 'pointer',
+          fontFamily: 'inherit',
+          textAlign: 'left',
         }}
       >
         <span
@@ -351,26 +378,48 @@ function ConversationResult({
             还有 {totalHits - hits.length}
           </span>
         )}
-      </div>
+      </button>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         {hits.map((m) => (
-          <HitLine key={m.id} message={m} needle={needle} />
+          <HitLine
+            key={m.id}
+            message={m}
+            needle={needle}
+            onClick={() => onOpenHit(m.id)}
+          />
         ))}
       </div>
-    </button>
+    </div>
   );
 }
 
-function HitLine({ message, needle }: { message: Message; needle: string }) {
+function HitLine({
+  message,
+  needle,
+  onClick,
+}: {
+  message: Message;
+  needle: string;
+  onClick: () => void;
+}) {
   const role = message.role === 'user' ? '你' : 'AI';
   return (
-    <div
+    <button
+      type="button"
+      onClick={onClick}
       style={{
         display: 'flex',
         gap: 8,
         fontSize: 12,
         lineHeight: 1.55,
         color: '#5a4060',
+        width: '100%',
+        background: 'none',
+        border: 'none',
+        padding: '2px 0',
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+        textAlign: 'left',
       }}
     >
       <span
@@ -397,7 +446,7 @@ function HitLine({ message, needle }: { message: Message; needle: string }) {
           {relativeTime(message.createdAt)}
         </span>
       </span>
-    </div>
+    </button>
   );
 }
 

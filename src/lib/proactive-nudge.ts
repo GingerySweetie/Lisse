@@ -1,5 +1,6 @@
 import { db, getSettings } from '../db';
 import { sendMessage } from './chat';
+import { styleIdForPersona } from './persona-style';
 
 /**
  * Proactive Nudge — client-side scheduler.
@@ -118,11 +119,8 @@ async function proactiveCheck(): Promise<number> {
     const persona = conversation.personaId
       ? await db.personas.get(conversation.personaId)
       : undefined;
-    // settings.defaultStyleId is the single source of truth (same as Chat/Read).
-    // conversation.styleId is legacy and may be stale/null after StylePicker changes.
-    const style = settings.defaultStyleId
-      ? await db.writingStyles.get(settings.defaultStyleId)
-      : undefined;
+    const sid = styleIdForPersona(persona, settings.defaultStyleId);
+    const style = sid ? await db.writingStyles.get(sid) : undefined;
 
     console.log('[nudge] SEND — injecting nudge into', conversationId);
     await sendMessage({

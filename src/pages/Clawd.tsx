@@ -42,7 +42,7 @@ export default function ClawdPage() {
   function trySample() {
     const hit = moodFromMessage(sample);
     if (!hit) {
-      setSampleNote('没有对上特定情境。回复结束后她会保持原来的听着。');
+      setSampleNote('没有对上特定情境。回复结束后他会保持原来的听着。');
       choose('listening');
       return;
     }
@@ -77,8 +77,8 @@ export default function ClawdPage() {
           <section className="endpoint-card mt-0">
             <h3 className="endpoint-card-title">桌宠</h3>
             <p className="mt-1 text-xs leading-relaxed text-ink-500">
-              右下角那只白身蓝眼的小螃蟹。日常和节气还是原来的动作；克码人生的表情按同一套配色画在她身上。
-              理理酱回复里出现对应的情境，她就会做那个动作。等回复时是思考，开了深度思考或冒出思考过程就是深度思考，你按停止是急停，发送失败是报错。
+              右下角那只白身蓝眼的小螃蟹。日常和节气还是原来的动作；克码人生的表情按同一套配色画在他身上。
+              理理酱回复里出现对应的情境，他就会做那个动作。等回复时是思考，开了深度思考或冒出思考过程就是深度思考，你按停止是急停，发送失败是报错。
               可拖动；右键可暂藏 30 分钟。
             </p>
             <label className="mt-3 flex items-start gap-2">
@@ -94,7 +94,7 @@ export default function ClawdPage() {
                 显示 Clawd 桌宠
                 <span className="ml-1 text-[11px] font-light text-ink-500">
                   {enabled
-                    ? '点下面的表情，她会在角落里跟着做一会儿。'
+                    ? '点下面的表情，他会在角落里跟着做一会儿。'
                     : '关掉后只在这一页预览，不再浮在界面上。'}
                 </span>
               </span>
@@ -102,15 +102,17 @@ export default function ClawdPage() {
 
             <div className="mt-5">
               <div className="clawd-page-stage" aria-hidden={false}>
-                {sticker ? (
-                  <img src={stickerUrl(sticker.id)} alt={sticker.name} />
-                ) : svg ? (
-                  <div
-                    dangerouslySetInnerHTML={{
-                      __html: getClawdSvg(svg.id),
-                    }}
-                  />
-                ) : null}
+                <div className="clawd-emote-frame">
+                  {sticker ? (
+                    <img src={stickerUrl(sticker.id)} alt={sticker.name} />
+                  ) : svg ? (
+                    <div
+                      dangerouslySetInnerHTML={{
+                        __html: getClawdSvg(svg.id),
+                      }}
+                    />
+                  ) : null}
+                </div>
               </div>
               <p className="mt-3 text-center text-sm text-ink-900">
                 {sticker?.name ?? svg?.name ?? pick}
@@ -131,7 +133,7 @@ export default function ClawdPage() {
               }}
             >
               <label className="text-xs text-ink-500" htmlFor="clawd-sample">
-                试一句回复，看她做哪个动作
+                试一句回复，看他做哪个动作
               </label>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
@@ -141,7 +143,7 @@ export default function ClawdPage() {
                   className="min-w-0 flex-1 rounded-lg border border-lavender-200 bg-white px-3 py-2 text-sm"
                 />
                 <button type="submit" className="btn-primary">
-                  看她怎么做
+                  看他怎么做
                 </button>
               </div>
               {sampleNote && (
@@ -242,7 +244,7 @@ function EmoteButton({
       aria-pressed={pressed}
       onClick={onClick}
     >
-      {children}
+      <span className="clawd-emote-frame">{children}</span>
       <span className="text-[12px] text-ink-900">{label}</span>
       <span className="text-[10px] leading-tight text-ink-500">{hint}</span>
     </button>

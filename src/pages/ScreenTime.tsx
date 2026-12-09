@@ -312,7 +312,7 @@ function RoastSection({
           <span className="st-roast-name">理理酱</span>
         </div>
         <div className="st-roast-text lili-text">
-          {lili || (generating ? '……' : '（先去 settings 配个 endpoint，她才能说话）')}
+          {lili || (generating ? '……' : '（先去 settings 配个 endpoint，他才能说话）')}
         </div>
       </div>
       <div className="st-roast-item rhema">

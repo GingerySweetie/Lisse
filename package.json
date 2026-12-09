@@ -29,9 +29,12 @@
     "test:fold-long-text": "node --experimental-strip-types --test scripts/test-fold-long-text.mjs",
     "test:stream-activity": "node --experimental-strip-types --test scripts/test-stream-activity.mjs",
     "test:stream-ui": "node --experimental-strip-types --test scripts/test-stream-ui.mjs",
+    "test:siblings": "node --experimental-strip-types --test scripts/test-siblings.mjs",
+    "test:persona-style": "node --experimental-strip-types --test scripts/test-persona-style.mjs",
     "test:storage-persist": "node --experimental-strip-types --test scripts/test-storage-persist.mjs",
     "test:data-sentinel": "node --experimental-strip-types --test scripts/test-data-sentinel.mjs",
-    "test:cycle": "node --experimental-strip-types --test scripts/test-cycle.mjs"
+    "test:cycle": "node --experimental-strip-types --test scripts/test-cycle.mjs",
+    "test:billing-shimmer": "node --experimental-strip-types --test scripts/test-billing-shimmer.mjs"
   },
   "dependencies": {
     "@capacitor/app": "8.1.0",

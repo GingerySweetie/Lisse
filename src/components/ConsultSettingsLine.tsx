@@ -219,13 +219,15 @@ export default function ConsultSettingsLine({
               styleId={styleId}
               onChange={async (id) => {
                 onStyleChange(id);
-                // Global default + this consult session — so every send picks it up.
-                await saveSettings({ defaultStyleId: id });
-                if (conversation) {
-                  await db.conversations.update(conversation.id, {
-                    styleId: id ?? undefined,
+                // Keep the style on this persona. A global write made every
+                // other persona's next chat sound like the last one.
+                if (personaId) {
+                  await db.personas.update(personaId, {
+                    styleId: id,
                     updatedAt: Date.now(),
                   });
+                } else {
+                  await saveSettings({ defaultStyleId: id });
                 }
               }}
             />

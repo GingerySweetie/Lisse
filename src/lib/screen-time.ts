@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { db, getSettings } from '../db';
+import { styleIdForPersona } from './persona-style';
 import { streamChat } from '../api';
 import { isoDate } from './period';
 import UsageStats, { type AppUsage } from './native/usage-stats';
@@ -133,9 +134,8 @@ async function llmRoastForPersona(
     if (!ep) return null;
     const persona = await db.personas.get(personaId);
     if (!persona || !persona.systemPrompt.trim()) return null;
-    const style = settings.defaultStyleId
-      ? await db.writingStyles.get(settings.defaultStyleId)
-      : undefined;
+    const sid = styleIdForPersona(persona, settings.defaultStyleId);
+    const style = sid ? await db.writingStyles.get(sid) : undefined;
 
     const systemParts: string[] = [persona.systemPrompt.trim()];
     if (style?.prompt.trim()) {

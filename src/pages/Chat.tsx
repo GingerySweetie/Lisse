@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
 import { db, getSettings, saveSettings } from '../db';
@@ -37,6 +37,7 @@ import { emitClawd } from '../lib/clawd/bus';
 import { beginChatStream, endChatStream } from '../lib/stream-activity';
 import { createStreamUiBatcher } from '../lib/stream-ui';
 import { getBedroomTheme } from '../lib/bedroom-themes';
+import { styleIdForPersona } from '../lib/persona-style';
 import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
 import { afterkiss, useAfterKiss } from '../lib/afterkiss';
 import type { Attachment, Conversation, Message } from '../types';
@@ -75,6 +76,8 @@ const CHAT_RENDER_CHUNK = 40;
 export default function ChatPage() {
   const { conversationId } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const jumpId = searchParams.get('at');
 
   const conversation = useLiveQuery(
     () => (conversationId ? db.conversations.get(conversationId) : undefined),
@@ -93,7 +96,7 @@ export default function ChatPage() {
 
   const settings = useLiveQuery(() => getSettings(), [], null);
   const endpoints = useLiveQuery(() => db.endpoints.toArray(), [], []);
-  const personas = useLiveQuery(() => db.personas.toArray(), [], []);
+  const personas = useLiveQuery(() => db.personas.toArray(), []);
   const styles = useLiveQuery(() => db.writingStyles.toArray(), [], []);
 
   const [endpointId, setEndpointId] = useState<string | null>(null);
@@ -151,12 +154,14 @@ export default function ChatPage() {
 
   useEffect(() => {
     if (!settings) return;
-    // settings.defaultStyleId is the single source of truth.
-    // We used to fall back to conversation.styleId, but that pinned the
-    // first style she ever used in this conversation forever — changing
-    // the global default on /styles wouldn't visibly do anything in chat.
-    setStyleId(settings.defaultStyleId);
-  }, [settings]);
+    // A persona's own style wins. Personas that never picked one still
+    // follow the global default, so switching her actually changes the voice.
+    if (personaId && !personas) return;
+    const persona = personaId
+      ? personas?.find((p) => p.id === personaId)
+      : undefined;
+    setStyleId(styleIdForPersona(persona, settings.defaultStyleId));
+  }, [settings, personaId, personas]);
 
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState('');
@@ -243,6 +248,21 @@ export default function ChatPage() {
     }
     setBranch(getActiveBranchFromMessages(conversation, allMessages));
   }, [conversationId, conversation, allMessages]);
+
+  // Search result ?at= may point at a message on another branch. Switch
+  // the leaf once so that row is actually in the painted path.
+  const jumpSwitchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!jumpId || !conversationId || allMessages === undefined) return;
+    if (branch.some((m) => m.id === jumpId)) return;
+    if (!allMessages.some((m) => m.id === jumpId)) return;
+    if (jumpSwitchRef.current === jumpId) return;
+    jumpSwitchRef.current = jumpId;
+    void switchSibling({
+      conversationId,
+      newActiveMessageId: jumpId,
+    });
+  }, [jumpId, conversationId, allMessages, branch]);
 
   // Drop stream fallbacks once Dexie painted content (adjust-during-render).
   const streamBodyNeedsClean = Object.keys(streamBodyById).some((id) => {
@@ -381,6 +401,13 @@ export default function ChatPage() {
     return personas?.find((p) => p.id === personaId);
   }
 
+  function styleFor(id: string | null | undefined) {
+    const persona = id ? personas?.find((p) => p.id === id) : undefined;
+    const sid = styleIdForPersona(persona, settings?.defaultStyleId);
+    if (!sid) return undefined;
+    return styles?.find((s) => s.id === sid);
+  }
+
   function selectedStyle() {
     if (!styleId) return undefined;
     return styles?.find((s) => s.id === styleId);
@@ -508,7 +535,7 @@ export default function ChatPage() {
             endpoint: epToUse,
             model: modelToUse,
             persona: speaker,
-            style: selectedStyle(),
+            style: styleFor(speaker.id),
             groupOthers: speakerOthers.length > 0 ? speakerOthers : undefined,
             signal: controller.signal,
             onDelta: (delta, assistantId) => {
@@ -530,7 +557,6 @@ export default function ChatPage() {
         defaultEndpointId: ep.id,
         defaultModel: model,
         defaultPersonaId: personaId,
-        defaultStyleId: styleId,
       });
     } catch (e) {
       if (!controller.signal.aborted) {
@@ -704,6 +730,35 @@ export default function ChatPage() {
     }
     return -1;
   }, [branch, visibleCount]);
+
+  // Older hits sit above the render window. Mount through that row before
+  // scrolling, otherwise the target node is not in the DOM.
+  const jumpIdx = jumpId ? branch.findIndex((m) => m.id === jumpId) : -1;
+  if (
+    jumpId &&
+    jumpIdx >= 0 &&
+    conversationId &&
+    branch.length - jumpIdx > visibleCount
+  ) {
+    setVisibleWindow({
+      conversationId,
+      count: branch.length - jumpIdx,
+    });
+  }
+
+  const jumpedRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!jumpId || jumpedRef.current === jumpId) return;
+    const root = scrollRef.current;
+    if (!root) return;
+    const el = root.querySelector<HTMLElement>(
+      `[data-mid="${CSS.escape(jumpId)}"]`,
+    );
+    if (!el) return;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('chat-jump-target');
+    jumpedRef.current = jumpId;
+  }, [jumpId, branch, visibleCount]);
 
   // Leaf-icon function menu: pickers / accent / export all live behind
   // it. Defaults closed.
@@ -947,9 +1002,16 @@ export default function ChatPage() {
               styleId={styleId}
               onChange={async (id) => {
                 setStyleId(id);
-                // Single source of truth: writing here updates everywhere
-                // (Styles page UseStyle dropdown, every other chat tab).
-                await saveSettings({ defaultStyleId: id });
+                // Stick to this persona so the next chat with someone else
+                // doesn't inherit her voice. No persona: keep the global default.
+                if (personaId) {
+                  await db.personas.update(personaId, {
+                    styleId: id,
+                    updatedAt: Date.now(),
+                  });
+                } else {
+                  await saveSettings({ defaultStyleId: id });
+                }
               }}
             />
           </MenuRow>

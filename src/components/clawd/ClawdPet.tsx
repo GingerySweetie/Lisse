@@ -418,11 +418,13 @@ export default function ClawdPet() {
     >
       {bubble && <div className="clawd-pet-bubble">{bubble}</div>}
       <div className="clawd-pet-stage" key={emote}>
-        {isClawdStickerId(emote) ? (
-          <img src={stickerUrl(emote)} alt="" draggable={false} />
-        ) : isClawdSvgId(emote) ? (
-          <div dangerouslySetInnerHTML={{ __html: getClawdSvg(emote) }} />
-        ) : null}
+        <div className="clawd-emote-frame">
+          {isClawdStickerId(emote) ? (
+            <img src={stickerUrl(emote)} alt="" draggable={false} />
+          ) : isClawdSvgId(emote) ? (
+            <div dangerouslySetInnerHTML={{ __html: getClawdSvg(emote) }} />
+          ) : null}
+        </div>
       </div>
     </div>,
     document.body,
