@@ -19,6 +19,7 @@ import {
 import { CONSULT, resolveConsultSystemPrompt } from '../lib/consult-theme';
 import { newId } from '../lib/id';
 import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
+import { createStreamUiBatcher } from '../lib/stream-ui';
 import { availableTools } from '../lib/tools';
 import { runToolLoop } from '../lib/tools/loop';
 import type { Attachment, Message, ToolCallRecord } from '../types';
@@ -112,11 +113,27 @@ export default function ConsultChatPage() {
   const [streamingThinking, setStreamingThinking] = useState('');
   const [loading, setLoading] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const [streamUi] = useState(() =>
+    createStreamUiBatcher({
+      setStreamingId: () => {},
+      setStreamingText: (text) => {
+        setStreamingText(text);
+        setStreamingMsg((prev) =>
+          prev ? { ...prev, content: text } : prev,
+        );
+      },
+      setStreamingThinking: (text) => {
+        setStreamingThinking(text);
+        setStreamingMsg((prev) =>
+          prev ? { ...prev, thinking: text } : prev,
+        );
+      },
+    }),
+  );
 
   function clearStreaming() {
+    streamUi.reset();
     setStreamingMsg(null);
-    setStreamingText('');
-    setStreamingThinking('');
   }
 
   function switchConversation(id: string) {
@@ -289,9 +306,8 @@ export default function ConsultChatPage() {
       model: sendModel,
       createdAt: Date.now() + 1,
     };
+    streamUi.beginTurn();
     setStreamingMsg(draftAssistant);
-    setStreamingText('');
-    setStreamingThinking('');
 
     const tools = liveSettings.toolsEnabled
       ? await availableTools({ conversationId: conv.id })
@@ -299,7 +315,6 @@ export default function ConsultChatPage() {
 
     let acc = '';
     let lastVisible = '';
-    let thinkingAcc = '';
     const liveToolCalls: ToolCallRecord[] = [];
     const thinking = thinkingOptsFromEndpoint(ep);
 
@@ -316,30 +331,22 @@ export default function ConsultChatPage() {
         callbacks: {
           onTextDelta: (d) => {
             acc += d;
-            lastVisible = acc
+            const nextVisible = acc
               .replace(/\[file\s+name=[^\]]+\][\s\S]*?\[\/file\]/g, '')
               .replace(/\[file\s+name=[^\]]+\][\s\S]*$/g, '')
               .replace(/\[choices\][\s\S]*?\[\/choices\]/g, '')
               .replace(/\[choices\][\s\S]*$/g, '')
               .trim();
-            setStreamingText(lastVisible);
-            setStreamingMsg((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    content: lastVisible,
-                    toolCalls:
-                      liveToolCalls.length > 0 ? [...liveToolCalls] : undefined,
-                  }
-                : prev,
-            );
+            // Batcher appends deltas; rewrite absolute visible text via transform.
+            const prev = lastVisible;
+            lastVisible = nextVisible;
+            const deltaVisible = nextVisible.slice(prev.length);
+            if (deltaVisible || nextVisible !== prev) {
+              streamUi.appendText(assistantId, '', () => nextVisible);
+            }
           },
           onThinkingDelta: (d) => {
-            thinkingAcc += d;
-            setStreamingThinking(thinkingAcc);
-            setStreamingMsg((prev) =>
-              prev ? { ...prev, thinking: thinkingAcc } : prev,
-            );
+            streamUi.appendThinking(assistantId, d);
           },
           onToolCallResolved: (c) => {
             liveToolCalls.push(c);
@@ -367,7 +374,10 @@ export default function ConsultChatPage() {
       );
       const errored = result.errored;
       const errorMessage = result.errorMessage;
-      const thinkingText = (result.thinking || thinkingAcc).trim();
+      streamUi.flushNow();
+      const thinkingText = (
+        result.thinking || streamUi.getThinking()
+      ).trim();
 
       const finalAssistant: Message = {
         id: assistantId,

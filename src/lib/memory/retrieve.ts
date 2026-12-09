@@ -17,6 +17,11 @@ export interface RetrieveOptions {
    *  Keyword fallback uses a lower effective floor (0.25) when embeddings
    *  aren't available. */
   threshold?: number;
+  /**
+   * Cap how long the embedding HTTP call may block. On timeout / failure,
+   * keyword retrieval is used instead so the chat stream isn't stalled.
+   */
+  embedTimeoutMs?: number;
 }
 
 /**
@@ -58,7 +63,22 @@ export async function retrieveFacts(
 
   if (ep && model) {
     try {
-      const result = await embed({ endpoint: ep, model, inputs: [query] });
+      const embedTimeoutMs = opts.embedTimeoutMs;
+      const embedPromise = embed({ endpoint: ep, model, inputs: [query] });
+      const result =
+        embedTimeoutMs && embedTimeoutMs > 0
+          ? await Promise.race([
+              embedPromise,
+              new Promise<null>((resolve) => {
+                setTimeout(() => resolve(null), embedTimeoutMs);
+              }),
+            ])
+          : await embedPromise;
+      if (!result) {
+        // Timed out — don't leave the embed hanging forever; ignore result.
+        void embedPromise.catch(() => undefined);
+        throw new Error('embed_timeout');
+      }
       const queryVec = result.vectors[0];
       if (queryVec?.length) {
         const withVec = candidates.filter(

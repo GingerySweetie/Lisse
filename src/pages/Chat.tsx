@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
@@ -35,10 +35,14 @@ import LeafMenu from '../components/LeafMenu';
 import WisteriaMark from '../components/WisteriaMark';
 import { emitClawd } from '../lib/clawd/bus';
 import { beginChatStream, endChatStream } from '../lib/stream-activity';
+import { createStreamUiBatcher } from '../lib/stream-ui';
 import { getBedroomTheme } from '../lib/bedroom-themes';
 import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
 import { afterkiss, useAfterKiss } from '../lib/afterkiss';
 import type { Attachment, Conversation, Message } from '../types';
+
+/** How many branch messages to mount initially / per "load older". */
+const CHAT_RENDER_CHUNK = 40;
 
 export default function ChatPage() {
   const { conversationId } = useParams();
@@ -130,29 +134,51 @@ export default function ChatPage() {
   const [streamingText, setStreamingText] = useState('');
   const [streamingThinking, setStreamingThinking] = useState('');
   const [showSecret, setShowSecret] = useState(false);
+  // Per-conversation render window — auto-resets when conversationId changes
+  // without an effect setState (avoids cascading-render lint).
+  const [visibleWindow, setVisibleWindow] = useState({
+    conversationId: conversationId ?? null,
+    count: CHAT_RENDER_CHUNK,
+  });
+  const visibleCount =
+    visibleWindow.conversationId === (conversationId ?? null)
+      ? visibleWindow.count
+      : CHAT_RENDER_CHUNK;
   const abortRef = useRef<AbortController | null>(null);
   // Last streamed body per assistant id, kept until Dexie paints `content`.
   // Clearing streamingText at speaker handoff otherwise collapses the bubble
   // for a frame → scrollTop clamps → overflow-anchoring yanks the prior turn
   // (user msg + first model) above the viewport, unreachable by scroll.
-  const streamBodyByIdRef = useRef<Map<string, string>>(new Map());
+  const [streamBodyById, setStreamBodyById] = useState<Record<string, string>>(
+    {},
+  );
 
-  function appendStreamingText(
-    assistantId: string,
-    delta: string,
-    transform?: (s: string) => string,
-  ) {
-    setStreamingId(assistantId);
-    setStreamingText((prev) => {
-      const next = transform ? transform(prev + delta) : prev + delta;
-      streamBodyByIdRef.current.set(assistantId, next);
-      return next;
+  // Stable batcher — setState identities from useState are stable, so a
+  // once-created batcher can close over them safely. Also mirrors flushed
+  // text into streamBodyById so speaker handoff doesn't collapse the bubble.
+  const [streamUi] = useState(() => {
+    let currentId: string | null = null;
+    return createStreamUiBatcher({
+      setStreamingId: (id) => {
+        currentId = id;
+        setStreamingId(id);
+      },
+      setStreamingText: (text) => {
+        setStreamingText(text);
+        if (currentId) {
+          const id = currentId;
+          setStreamBodyById((prev) =>
+            prev[id] === text ? prev : { ...prev, [id]: text },
+          );
+        }
+      },
+      setStreamingThinking,
     });
-  }
+  });
 
   function streamingOverride(m: Message): string | undefined {
     if (m.id === streamingId) return streamingText;
-    if (!m.content) return streamBodyByIdRef.current.get(m.id);
+    if (!m.content) return streamBodyById[m.id];
     return undefined;
   }
 
@@ -190,6 +216,32 @@ export default function ChatPage() {
     setBranch(getActiveBranchFromMessages(conversation, allMessages));
   }, [conversationId, conversation, allMessages]);
 
+  // Drop stream fallbacks once Dexie painted content (adjust-during-render).
+  const streamBodyNeedsClean = Object.keys(streamBodyById).some((id) => {
+    const m = branch.find((x) => x.id === id);
+    return (
+      !!m?.content || (!m && id !== streamingId)
+    );
+  });
+  if (streamBodyNeedsClean) {
+    const next = { ...streamBodyById };
+    let changed = false;
+    for (const m of branch) {
+      if (m.content && next[m.id] !== undefined) {
+        delete next[m.id];
+        changed = true;
+      }
+    }
+    const branchIds = new Set(branch.map((m) => m.id));
+    for (const id of Object.keys(next)) {
+      if (!branchIds.has(id) && id !== streamingId) {
+        delete next[id];
+        changed = true;
+      }
+    }
+    if (changed) setStreamBodyById(next);
+  }
+
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // ── Claude-app-style message anchoring ──────────────────────────────
@@ -212,20 +264,26 @@ export default function ChatPage() {
     anchoredIdRef.current = null;
     pendingAnchorRef.current = null;
     freshLoadRef.current = true;
-    streamBodyByIdRef.current.clear();
+    streamUi.reset();
     if (tailPadRef.current !== 0) {
       tailPadRef.current = 0;
       setTailPad(0);
     }
-  }, [conversationId]);
+  }, [conversationId, streamUi]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || branch.length === 0) return;
 
-    // Drop fallbacks once the live query has painted persisted content.
-    for (const m of branch) {
-      if (m.content) streamBodyByIdRef.current.delete(m.id);
+    // After the user turn is pinned, streaming tokens must not re-measure
+    // layout every frame — that was a major long-thread jank source.
+    // Branch changes (new user/assistant rows) still re-run this effect.
+    if (
+      streamingId &&
+      !pendingAnchorRef.current &&
+      anchoredIdRef.current
+    ) {
+      return;
     }
 
     const lastUser = [...branch].reverse().find((m) => m.role === 'user');
@@ -288,7 +346,7 @@ export default function ChatPage() {
     }
     // While streaming we deliberately do NOT touch scrollTop — the pinned
     // bubble stays put and the reply fills in below it.
-  }, [branch, streamingText, streamingThinking, tailPad]);
+  }, [branch, streamingId, tailPad]);
 
   function selectedPersona() {
     if (!personaId) return undefined;
@@ -357,8 +415,7 @@ export default function ChatPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     beginChatStream();
-    setStreamingText('');
-    setStreamingThinking('');
+    streamUi.beginTurn();
     emitClawd({ type: 'user-send', personaId });
     let clawdStreamStarted = false;
     let clawdAcc = '';
@@ -379,6 +436,9 @@ export default function ChatPage() {
         groupOthers: groupOthers(),
         handoffIds,
         deepThink: opts?.deepThink,
+        // Skip N sequential IDB hops — UI already holds the active branch.
+        knownBranch:
+          conversation?.id === conv.id && branch.length > 0 ? branch : undefined,
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
           if (!clawdStreamStarted) {
@@ -386,18 +446,18 @@ export default function ChatPage() {
             emitClawd({ type: 'stream-start', personaId });
           }
           clawdAcc += delta;
-          appendStreamingText(assistantId, delta, stripClwdTaskTags);
+          streamUi.appendText(assistantId, delta, stripClwdTaskTags);
         },
         onThinking: (delta, assistantId) => {
           if (!clawdStreamStarted) {
             clawdStreamStarted = true;
             emitClawd({ type: 'stream-start', personaId });
           }
-          setStreamingId(assistantId);
-          setStreamingThinking((prev) => prev + delta);
+          streamUi.appendThinking(assistantId, delta);
         },
       });
 
+      streamUi.flushNow();
       if (clawdStreamStarted || clawdAcc) {
         emitClawd({
           type: 'stream-end',
@@ -405,9 +465,7 @@ export default function ChatPage() {
           text: stripClwdTaskTags(clawdAcc),
         });
       }
-      setStreamingId(null);
-      setStreamingText('');
-      setStreamingThinking('');
+      streamUi.reset();
 
       // In group mode, automatically trigger every other persona to respond in turn.
       if (isGroup(conv.personaIds) && personas) {
@@ -425,8 +483,7 @@ export default function ChatPage() {
           const speakerOthers = personas.filter(
             (p) => allIds.includes(p.id) && p.id !== speaker.id,
           );
-          setStreamingText('');
-          setStreamingThinking('');
+          streamUi.beginTurn();
           clawdStreamStarted = false;
           clawdAcc = '';
           await letPersonaSpeak({
@@ -443,17 +500,17 @@ export default function ChatPage() {
                 emitClawd({ type: 'stream-start', personaId: speaker.id });
               }
               clawdAcc += delta;
-              appendStreamingText(assistantId, delta);
+              streamUi.appendText(assistantId, delta);
             },
             onThinking: (delta, assistantId) => {
               if (!clawdStreamStarted) {
                 clawdStreamStarted = true;
                 emitClawd({ type: 'stream-start', personaId: speaker.id });
               }
-              setStreamingId(assistantId);
-              setStreamingThinking((prev) => prev + delta);
+              streamUi.appendThinking(assistantId, delta);
             },
           });
+          streamUi.flushNow();
           if (clawdStreamStarted || clawdAcc) {
             emitClawd({
               type: 'stream-end',
@@ -461,9 +518,7 @@ export default function ChatPage() {
               text: clawdAcc,
             });
           }
-          setStreamingId(null);
-          setStreamingText('');
-          setStreamingThinking('');
+          streamUi.reset();
         }
       }
 
@@ -479,9 +534,7 @@ export default function ChatPage() {
       alert(formatStorageError(e));
     } finally {
       endChatStream();
-      setStreamingId(null);
-      setStreamingText('');
-      setStreamingThinking('');
+      streamUi.reset();
       // Only clear abortRef if it still points to OUR controller — handleEdit
       // may have already installed a new controller while we were awaiting.
       if (abortRef.current === controller) {
@@ -538,8 +591,7 @@ export default function ChatPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     beginChatStream();
-    setStreamingText('');
-    setStreamingThinking('');
+    streamUi.beginTurn();
     try {
       await editUserMessage({
         conversation,
@@ -552,11 +604,10 @@ export default function ChatPage() {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
-          appendStreamingText(assistantId, delta);
+          streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
-          setStreamingId(assistantId);
-          setStreamingThinking((prev) => prev + delta);
+          streamUi.appendThinking(assistantId, delta);
         },
       });
     } catch (e) {
@@ -567,9 +618,7 @@ export default function ChatPage() {
       console.error('[edit] 重发失败:', e);
     } finally {
       endChatStream();
-      setStreamingId(null);
-      setStreamingText('');
-      setStreamingThinking('');
+      streamUi.reset();
       abortRef.current = null;
     }
   }
@@ -582,8 +631,7 @@ export default function ChatPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     beginChatStream();
-    setStreamingText('');
-    setStreamingThinking('');
+    streamUi.beginTurn();
     try {
       await regenerateAssistant({
         conversation,
@@ -595,20 +643,17 @@ export default function ChatPage() {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
-          appendStreamingText(assistantId, delta);
+          streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
-          setStreamingId(assistantId);
-          setStreamingThinking((prev) => prev + delta);
+          streamUi.appendThinking(assistantId, delta);
         },
       });
     } catch (e) {
       console.error('[regenerate] 重生成失败:', e);
     } finally {
       endChatStream();
-      setStreamingId(null);
-      setStreamingText('');
-      setStreamingThinking('');
+      streamUi.reset();
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -626,6 +671,19 @@ export default function ChatPage() {
   const hasNoEndpoints = endpoints !== undefined && endpoints.length === 0;
   const isEmpty = branch.length === 0;
   const busy = streamingId !== null;
+
+  // Keep the tail of the branch mounted; older turns load on demand so
+  // long imported/day-long threads don't mount hundreds of bubbles.
+  const hiddenCount = Math.max(0, branch.length - visibleCount);
+  const visibleBranch =
+    hiddenCount > 0 ? branch.slice(hiddenCount) : branch;
+  const lastUserIdxInVisible = useMemo(() => {
+    const start = Math.max(0, branch.length - visibleCount);
+    for (let i = branch.length - 1; i >= start; i--) {
+      if (branch[i]?.role === 'user') return i - start;
+    }
+    return -1;
+  }, [branch, visibleCount]);
 
   // Leaf-icon function menu: pickers / accent / export all live behind
   // it. Defaults closed.
@@ -766,13 +824,40 @@ export default function ChatPage() {
             <EmptyChat />
           ) : (
             <ul className="chat-content-column chat-message-list">
-              {branch.map((m, idx) => {
-                // Choices widget is clickable only on assistant messages where
-                // no user reply exists yet in the active branch.
+              {hiddenCount > 0 && (
+                <li className="chat-load-older">
+                  <button
+                    type="button"
+                    className="chat-load-older-btn"
+                    onClick={() => {
+                      const el = scrollRef.current;
+                      const prevHeight = el?.scrollHeight ?? 0;
+                      const prevTop = el?.scrollTop ?? 0;
+                      setVisibleWindow({
+                        conversationId: conversationId ?? null,
+                        count: visibleCount + CHAT_RENDER_CHUNK,
+                      });
+                      // Keep the viewport anchored on the same messages after
+                      // older rows are prepended above.
+                      requestAnimationFrame(() => {
+                        if (!el) return;
+                        el.scrollTop =
+                          prevTop + (el.scrollHeight - prevHeight);
+                      });
+                    }}
+                  >
+                    加载更早的 {Math.min(CHAT_RENDER_CHUNK, hiddenCount)} 条
+                    （还有 {hiddenCount}）
+                  </button>
+                </li>
+              )}
+              {visibleBranch.map((m, idx) => {
+                // Choices: only the last assistant before any later user
+                // reply — O(1) via lastUserIdx instead of O(n²) slice/some.
                 const isChoicesClickable =
                   m.role === 'assistant' &&
                   !busy &&
-                  !branch.slice(idx + 1).some((mm) => mm.role === 'user');
+                  (lastUserIdxInVisible < 0 || idx > lastUserIdxInVisible);
                 // While streaming with 玩具 started, show live channel levels
                 // until the turn persists toyIntensity.
                 const msgForBubble =
@@ -796,10 +881,10 @@ export default function ChatPage() {
                         m.id === streamingId ? streamingThinking : undefined
                       }
                       isChoicesClickable={isChoicesClickable}
-                      onEdit={(t) => handleEdit(m, t)}
-                      onRegenerate={() => handleRegenerate(m)}
-                      onSwitchSibling={handleSwitchSibling}
-                      onSend={(text) => handleSend(text, [])}
+                      onEdit={(t) => void handleEdit(m, t)}
+                      onRegenerate={() => void handleRegenerate(m)}
+                      onSwitchSibling={(id) => void handleSwitchSibling(id)}
+                      onSend={(text) => void handleSend(text, [])}
                       disabled={busy}
                     />
                   </li>
