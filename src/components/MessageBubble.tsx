@@ -88,7 +88,18 @@ export default function MessageBubble({
 
   const [sib, setSib] = useState<SiblingInfo | null>(null);
   useEffect(() => {
-    getSiblingInfo(message).then(setSib);
+    let cancelled = false;
+    getSiblingInfo(message)
+      .then((info) => {
+        if (!cancelled) setSib(info);
+      })
+      .catch(() => {
+        // A failed sibling lookup must not become the red "错误漏出来了" banner.
+        if (!cancelled) setSib(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [message.id, message.activeChildId]);
 
   const [editing, setEditing] = useState(false);
