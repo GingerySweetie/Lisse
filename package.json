@@ -32,7 +32,8 @@
     "test:siblings": "node --experimental-strip-types --test scripts/test-siblings.mjs",
     "test:persona-style": "node --experimental-strip-types --test scripts/test-persona-style.mjs",
     "test:storage-persist": "node --experimental-strip-types --test scripts/test-storage-persist.mjs",
-    "test:data-sentinel": "node --experimental-strip-types --test scripts/test-data-sentinel.mjs"
+    "test:data-sentinel": "node --experimental-strip-types --test scripts/test-data-sentinel.mjs",
+    "test:billing-shimmer": "node --experimental-strip-types --test scripts/test-billing-shimmer.mjs"
   },
   "dependencies": {
     "@capacitor/app": "8.1.0",
