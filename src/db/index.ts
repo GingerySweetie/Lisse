@@ -542,6 +542,14 @@ class LisseDB extends Dexie {
       kv: 'key',
     });
 
+    // v24: compound index for sibling lookups (branch switcher). Without it,
+    // getSiblings() scans conversationId then filters parentId — N times on
+    // long threads when every bubble eagerly queried siblings.
+    this.version(24).stores({
+      messages:
+        'id, conversationId, parentId, createdAt, personaId, [conversationId+createdAt], [conversationId+parentId]',
+    });
+
     this.on('populate', async (tx) => {
       const personas = tx.table('personas');
       const styles = tx.table('writingStyles');

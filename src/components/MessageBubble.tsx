@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
@@ -50,7 +50,33 @@ interface Props {
   onSend?: (text: string) => void;
 }
 
-export default function MessageBubble({
+function messagePaintKey(m: Message): string {
+  // Fields that actually change bubble paint. Live-query ticks mint new
+  // object identities every time — compare content, not reference.
+  return [
+    m.id,
+    m.role,
+    m.status ?? '',
+    m.content,
+    m.thinking ?? '',
+    m.errorMessage ?? '',
+    m.activeChildId ?? '',
+    m.attachments?.length ?? 0,
+    m.toolCalls?.length ?? 0,
+    m.artifacts?.length ?? 0,
+    m.choices?.length ?? 0,
+    m.usage?.inputTokens ?? '',
+    m.usage?.outputTokens ?? '',
+    m.usage?.cacheReadTokens ?? '',
+    m.toyIntensity
+      ? `${m.toyIntensity.thrust},${m.toyIntensity.vibe},${m.toyIntensity.clit}`
+      : '',
+    m.clwdResultsInjected?.length ?? 0,
+    m.bookAnchor?.selection ?? '',
+  ].join('\u0001');
+}
+
+function MessageBubble({
   message,
   streamingText,
   streamingThinking,
@@ -86,10 +112,33 @@ export default function MessageBubble({
     [],
   );
 
-  const [sib, setSib] = useState<SiblingInfo | null>(null);
-  useEffect(() => {
-    getSiblingInfo(message).then(setSib);
-  }, [message.id, message.activeChildId]);
+  // Lazy sibling lookup — eagerly querying every bubble on mount hammered
+  // IndexedDB on long threads. Load on first hover/focus only.
+  const [sibState, setSibState] = useState<{
+    messageId: string;
+    activeChildId: string | null | undefined;
+    info: SiblingInfo;
+  } | null>(null);
+  const sib =
+    sibState &&
+    sibState.messageId === message.id &&
+    sibState.activeChildId === message.activeChildId
+      ? sibState.info
+      : null;
+  function ensureSiblings() {
+    if (
+      sibState &&
+      sibState.messageId === message.id &&
+      sibState.activeChildId === message.activeChildId
+    ) {
+      return;
+    }
+    const messageId = message.id;
+    const activeChildId = message.activeChildId;
+    void getSiblingInfo(message).then((info) => {
+      setSibState({ messageId, activeChildId, info });
+    });
+  }
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -157,6 +206,8 @@ export default function MessageBubble({
       className={`group msg-enter chat-message-row ${
         isUser ? 'is-user' : 'is-assistant'
       }`}
+      onPointerEnter={ensureSiblings}
+      onFocus={ensureSiblings}
     >
       <div className="chat-message-stack">
         {!isUser && !isError && (
@@ -178,7 +229,12 @@ export default function MessageBubble({
             )}
             <div className="wis-ai-body prose-msg">
               {text ? (
-                <BubbleBody text={text} truncated={truncated} rawLen={rawText.length} />
+                <BubbleBody
+                  text={text}
+                  truncated={truncated}
+                  rawLen={rawText.length}
+                  streaming={isStreaming || streamingText !== undefined}
+                />
               ) : isStreaming ? (
                 <span className="stream-cursor" />
               ) : null}
@@ -352,6 +408,7 @@ export default function MessageBubble({
                 truncated={truncated}
                 rawLen={rawText.length}
                 preserveSoftBreaks
+                streaming={false}
               />
             )}
             {isUser && !editing && userBubbleVariant === 'underline' && (
@@ -445,6 +502,22 @@ export default function MessageBubble({
     </div>
   );
 }
+
+function propsEqual(prev: Props, next: Props): boolean {
+  return (
+    messagePaintKey(prev.message) === messagePaintKey(next.message) &&
+    prev.streamingText === next.streamingText &&
+    prev.streamingThinking === next.streamingThinking &&
+    prev.disabled === next.disabled &&
+    prev.accentColor === next.accentColor &&
+    prev.userBubbleVariant === next.userBubbleVariant &&
+    prev.isChoicesClickable === next.isChoicesClickable
+    // Callback identity is intentionally ignored — Chat stabilizes via refs /
+    // always-latest closures; comparing them would bust memo every render.
+  );
+}
+
+export default memo(MessageBubble, propsEqual);
 
 /**
  * Thinking block — a small chip in the bubble that opens a centered
@@ -846,23 +919,29 @@ function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n)}…` : s;
 }
 
-/** Long bodies skip Markdown (parse/highlight OOMs the tab on switch). */
+/** Long bodies skip Markdown (parse/highlight OOMs the tab on switch).
+ *  Streaming also stays plain — re-running remark/rehype on every token
+ *  dominated long-thread jank; full markdown lands when the turn is done. */
 function BubbleBody({
   text,
   truncated,
   rawLen,
   preserveSoftBreaks = false,
+  streaming = false,
 }: {
   text: string;
   truncated: boolean;
   rawLen: number;
   preserveSoftBreaks?: boolean;
+  streaming?: boolean;
 }) {
+  const plain = truncated || streaming;
   return (
     <>
-      {truncated ? (
+      {plain ? (
         <pre className="m-0 whitespace-pre-wrap break-words font-sans text-[15px] leading-relaxed">
           {text}
+          {streaming ? <span className="stream-cursor" /> : null}
         </pre>
       ) : (
         <ChatMarkdown text={text} preserveSoftBreaks={preserveSoftBreaks} />
