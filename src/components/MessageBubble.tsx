@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
@@ -50,33 +50,7 @@ interface Props {
   onSend?: (text: string) => void;
 }
 
-function messagePaintKey(m: Message): string {
-  // Fields that actually change bubble paint. Live-query ticks mint new
-  // object identities every time — compare content, not reference.
-  return [
-    m.id,
-    m.role,
-    m.status ?? '',
-    m.content,
-    m.thinking ?? '',
-    m.errorMessage ?? '',
-    m.activeChildId ?? '',
-    m.attachments?.length ?? 0,
-    m.toolCalls?.length ?? 0,
-    m.artifacts?.length ?? 0,
-    m.choices?.length ?? 0,
-    m.usage?.inputTokens ?? '',
-    m.usage?.outputTokens ?? '',
-    m.usage?.cacheReadTokens ?? '',
-    m.toyIntensity
-      ? `${m.toyIntensity.thrust},${m.toyIntensity.vibe},${m.toyIntensity.clit}`
-      : '',
-    m.clwdResultsInjected?.length ?? 0,
-    m.bookAnchor?.selection ?? '',
-  ].join('\u0001');
-}
-
-function MessageBubble({
+export default function MessageBubble({
   message,
   streamingText,
   streamingThinking,
@@ -112,33 +86,10 @@ function MessageBubble({
     [],
   );
 
-  // Lazy sibling lookup — eagerly querying every bubble on mount hammered
-  // IndexedDB on long threads. Load on first hover/focus only.
-  const [sibState, setSibState] = useState<{
-    messageId: string;
-    activeChildId: string | null | undefined;
-    info: SiblingInfo;
-  } | null>(null);
-  const sib =
-    sibState &&
-    sibState.messageId === message.id &&
-    sibState.activeChildId === message.activeChildId
-      ? sibState.info
-      : null;
-  function ensureSiblings() {
-    if (
-      sibState &&
-      sibState.messageId === message.id &&
-      sibState.activeChildId === message.activeChildId
-    ) {
-      return;
-    }
-    const messageId = message.id;
-    const activeChildId = message.activeChildId;
-    void getSiblingInfo(message).then((info) => {
-      setSibState({ messageId, activeChildId, info });
-    });
-  }
+  const [sib, setSib] = useState<SiblingInfo | null>(null);
+  useEffect(() => {
+    getSiblingInfo(message).then(setSib);
+  }, [message.id, message.activeChildId]);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -206,8 +157,6 @@ function MessageBubble({
       className={`group msg-enter chat-message-row ${
         isUser ? 'is-user' : 'is-assistant'
       }`}
-      onPointerEnter={ensureSiblings}
-      onFocus={ensureSiblings}
     >
       <div className="chat-message-stack">
         {!isUser && !isError && (
@@ -496,22 +445,6 @@ function MessageBubble({
     </div>
   );
 }
-
-function propsEqual(prev: Props, next: Props): boolean {
-  return (
-    messagePaintKey(prev.message) === messagePaintKey(next.message) &&
-    prev.streamingText === next.streamingText &&
-    prev.streamingThinking === next.streamingThinking &&
-    prev.disabled === next.disabled &&
-    prev.accentColor === next.accentColor &&
-    prev.userBubbleVariant === next.userBubbleVariant &&
-    prev.isChoicesClickable === next.isChoicesClickable
-    // Callback identity is intentionally ignored — Chat stabilizes via refs /
-    // always-latest closures; comparing them would bust memo every render.
-  );
-}
-
-export default memo(MessageBubble, propsEqual);
 
 /**
  * Thinking block — a small chip in the bubble that opens a centered

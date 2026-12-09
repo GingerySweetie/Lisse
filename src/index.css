@@ -1538,12 +1538,6 @@
   list-style: none;
 }
 
-/* Skip layout/paint for off-screen bubbles in long threads. */
-.chat-message-list > li[data-mid] {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 120px;
-}
-
 .chat-load-older {
   display: flex;
   justify-content: center;
