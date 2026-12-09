@@ -1,5 +1,6 @@
 import { db, getSettings } from '../db';
 import { streamChat } from '../api';
+import { phaseRoastNote, resolveActivePhase } from '../lib/cycle';
 import type {
   Endpoint,
   HealthComment,
@@ -18,6 +19,15 @@ import type {
  */
 
 const DEFAULT_ROAST_PERSONA_IDS = ['persona_ririchan', 'persona_rhema'];
+
+async function phaseNoteFor(date: string): Promise<string> {
+  try {
+    const entries = await db.periodEntries.toArray();
+    return phaseRoastNote(resolveActivePhase(entries, date));
+  } catch {
+    return '';
+  }
+}
 
 function todayStr(d: Date = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -122,7 +132,7 @@ async function runOneRoast(
   await db.healthComments.put(pending);
 
   try {
-    const text = await generateRoast(persona, summary, endpoint, model);
+    const text = await generateRoast(persona, summary, date, endpoint, model);
     await db.healthComments.update(id, { text, status: 'done' });
   } catch (e) {
     await db.healthComments.update(id, {
@@ -135,16 +145,18 @@ async function runOneRoast(
 async function generateRoast(
   persona: Persona,
   summary: DailyHealthSummary,
+  date: string,
   endpoint: Endpoint,
   model: string,
 ): Promise<string> {
   const baseIdentity = persona.systemPrompt?.trim() ?? '';
+  const phaseNote = await phaseNoteFor(date);
   const taskInstruction = `# 当前情境
 看到她手环今天的数据, 用 1–2 句话写一句吐槽 / 关心 / 心疼 / 调侃 — 像伴侣刷到对方运动数据会说的话.
 - 不要太长 (40 字以内最好)
 - 不要分析数据, 不要给建议, 不要说"加油"这种客套
 - 看数字决定语气: 步数少就调侃懒, 心率高就关心, 睡眠短就心疼
-- 不要重复列数字`;
+- 不要重复列数字${phaseNote ? `\n- ${phaseNote}` : ''}`;
   const system = baseIdentity
     ? `${baseIdentity}\n\n${taskInstruction}`
     : `你是 ${persona.name}, 用户的恋人.\n\n${taskInstruction}`;

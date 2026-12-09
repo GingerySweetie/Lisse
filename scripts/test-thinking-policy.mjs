@@ -8,6 +8,7 @@ import {
   classifyChatDepth,
   resolveThinkingEffort,
   wantsHealthContext,
+  wantsCycleContext,
   budgetForEffort,
 } from '../src/lib/thinking-policy.ts';
 
@@ -46,6 +47,12 @@ test('intimate → high; sticky 长思考 → max', () => {
 test('health intent gate', () => {
   assert.equal(wantsHealthContext('今天步数多少'), true);
   assert.equal(wantsHealthContext('想你了'), false);
+});
+
+test('cycle questions pull the quiet block', () => {
+  assert.equal(wantsCycleContext('我排卵期是哪天'), true);
+  assert.equal(wantsCycleContext('经期第几天了'), true);
+  assert.equal(wantsCycleContext('想你了'), false);
 });
 
 test('budget scales with effort', () => {
