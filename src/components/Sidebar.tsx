@@ -540,6 +540,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                 { to: '/mcp', glyph: '⌬', label: 'MCP' },
                 { to: '/browser', glyph: '◗', label: '浏览器' },
                 { to: '/data', glyph: '⇄', label: '导入 / 导出' },
+                { to: '/clawd', glyph: '※', label: '理理酱 · Clawd' },
                 { to: '/settings', glyph: '⊙', label: 'Endpoints' },
               ].map((item) => (
                 <NavLink

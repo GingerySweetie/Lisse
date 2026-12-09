@@ -2,9 +2,13 @@
  * Clawd pixel-crab emotes — original SVG+CSS from
  * https://github.com/xixicc186/clawd-emotes-skill (MIT).
  * Attribution: xixicc186 / clawd-emotes-skill.
+ *
+ * Dev Life GIF stickers (white shell, blue eyes) live in ./stickers.ts.
  */
 
-export type ClawdEmoteId =
+import { isClawdStickerId, type ClawdStickerId } from './stickers';
+
+export type ClawdSvgId =
   | 'listening'
   | 'gaming'
   | 'singing'
@@ -31,8 +35,11 @@ export type ClawdEmoteId =
   | 'qixi'
 ;
 
+/** SVG desk-pet poses plus Dev Life sticker ids. */
+export type ClawdEmoteId = ClawdSvgId | ClawdStickerId;
+
 export type ClawdEmoteMeta = {
-  id: ClawdEmoteId;
+  id: ClawdSvgId;
   name: string;
   tag: string;
   desc: string;
@@ -65,7 +72,7 @@ export const CLAWD_EMOTE_META: ClawdEmoteMeta[] = [
   { id: 'qixi', name: "七夕快乐", tag: "七夕 · Qixi", desc: "仰望星河 · 喜鹊飞渡鹊桥 · 牛郎织女双星 · 银河心动" },
 ];
 
-const SVG: Record<ClawdEmoteId, string> = {
+const SVG: Record<ClawdSvgId, string> = {
   'listening': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45">
 <defs><style>
 .lm-body{transform-origin:7.5px 13px;animation:lm-groove 1.1s infinite ease-in-out;}
@@ -1436,7 +1443,7 @@ export const CLAWD_EYES = '#3D8BFF';
 /** Upstream crab shell color in clawd-emotes-skill SVGs. */
 const UPSTREAM_BODY = '#DE886D';
 
-export function getClawdSvg(id: ClawdEmoteId): string {
+export function getClawdSvg(id: ClawdSvgId): string {
   let svg = SVG[id];
   // Shell / feet / arms
   svg = svg.replaceAll(UPSTREAM_BODY, CLAWD_BODY);
@@ -1453,6 +1460,10 @@ export function getClawdSvg(id: ClawdEmoteId): string {
   return svg;
 }
 
-export function isClawdEmoteId(v: string): v is ClawdEmoteId {
+export function isClawdSvgId(v: string): v is ClawdSvgId {
   return Object.prototype.hasOwnProperty.call(SVG, v);
+}
+
+export function isClawdEmoteId(v: string): v is ClawdEmoteId {
+  return isClawdSvgId(v) || isClawdStickerId(v);
 }

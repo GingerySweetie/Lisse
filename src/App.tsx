@@ -44,6 +44,7 @@ const SearchPage = lazy(() => import('./pages/Search'));
 const HealthReportPage = lazy(() => import('./pages/HealthReport'));
 const CirclePage = lazy(() => import('./pages/Circle'));
 const TravelPage = lazy(() => import('./pages/Travel'));
+const ClawdPage = lazy(() => import('./pages/Clawd'));
 
 export default function App() {
   // Capture window-level errors + unhandled promise rejections so async
@@ -121,6 +122,7 @@ export default function App() {
               }
             />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/clawd" element={<ClawdPage />} />
             <Route path="/personas" element={<PersonasPage />} />
             <Route path="/styles" element={<StylesPage />} />
             <Route path="/mcp" element={<McpPage />} />

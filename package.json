@@ -16,6 +16,7 @@
     "test:claude-memory-import": "node --experimental-strip-types --test scripts/test-claude-memory-import.mjs",
     "test:memory-keyword": "node --experimental-strip-types --test scripts/test-memory-keyword.mjs",
     "test:thinking-policy": "node --experimental-strip-types --test scripts/test-thinking-policy.mjs",
+    "test:clawd-mood": "node --experimental-strip-types --test scripts/test-clawd-mood.mjs",
     "test:cursor-api": "node --experimental-strip-types --test scripts/test-cursor-api.mjs",
     "test:recover": "node --experimental-strip-types --test scripts/test-recover.mjs",
     "test:storage-guards": "node --experimental-strip-types --test scripts/test-storage-guards.mjs",

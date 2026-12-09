@@ -41,6 +41,34 @@ import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
 import { afterkiss, useAfterKiss } from '../lib/afterkiss';
 import type { Attachment, Conversation, Message } from '../types';
 
+/** One reply's worth of desk-pet cues. Emitted at most once per phase. */
+function trackClawd(personaId?: string | null) {
+  let started = false;
+  let thought = false;
+  let acc = '';
+  return {
+    delta(chunk: string) {
+      if (!started) {
+        started = true;
+        emitClawd({ type: 'stream-start', personaId });
+      }
+      acc += chunk;
+    },
+    thinking() {
+      if (!thought) {
+        thought = true;
+        emitClawd({ type: 'stream-thinking', personaId });
+      }
+    },
+    end(transform?: (text: string) => string) {
+      const body = transform ? transform(acc) : acc;
+      if (started || thought || body) {
+        emitClawd({ type: 'stream-end', personaId, text: body });
+      }
+    },
+  };
+}
+
 /** How many branch messages to mount initially / per "load older". */
 const CHAT_RENDER_CHUNK = 40;
 
@@ -416,9 +444,12 @@ export default function ChatPage() {
     abortRef.current = controller;
     beginChatStream();
     streamUi.beginTurn();
-    emitClawd({ type: 'user-send', personaId });
-    let clawdStreamStarted = false;
-    let clawdAcc = '';
+    emitClawd({
+      type: 'user-send',
+      personaId,
+      deepThink: !!opts?.deepThink,
+    });
+    const clawd = trackClawd(personaId);
 
     const handoffIds = settings?.workshopHandoffEnabled
       ? await getSelectedJobIds(conv.id)
@@ -441,30 +472,17 @@ export default function ChatPage() {
           conversation?.id === conv.id && branch.length > 0 ? branch : undefined,
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
-          if (!clawdStreamStarted) {
-            clawdStreamStarted = true;
-            emitClawd({ type: 'stream-start', personaId });
-          }
-          clawdAcc += delta;
+          clawd.delta(delta);
           streamUi.appendText(assistantId, delta, stripClwdTaskTags);
         },
         onThinking: (delta, assistantId) => {
-          if (!clawdStreamStarted) {
-            clawdStreamStarted = true;
-            emitClawd({ type: 'stream-start', personaId });
-          }
+          clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
       });
 
       streamUi.flushNow();
-      if (clawdStreamStarted || clawdAcc) {
-        emitClawd({
-          type: 'stream-end',
-          personaId,
-          text: stripClwdTaskTags(clawdAcc),
-        });
-      }
+      clawd.end(stripClwdTaskTags);
       streamUi.reset();
 
       // In group mode, automatically trigger every other persona to respond in turn.
@@ -484,8 +502,7 @@ export default function ChatPage() {
             (p) => allIds.includes(p.id) && p.id !== speaker.id,
           );
           streamUi.beginTurn();
-          clawdStreamStarted = false;
-          clawdAcc = '';
+          const speakerClawd = trackClawd(speaker.id);
           await letPersonaSpeak({
             conversation: conv,
             endpoint: epToUse,
@@ -495,29 +512,16 @@ export default function ChatPage() {
             groupOthers: speakerOthers.length > 0 ? speakerOthers : undefined,
             signal: controller.signal,
             onDelta: (delta, assistantId) => {
-              if (!clawdStreamStarted) {
-                clawdStreamStarted = true;
-                emitClawd({ type: 'stream-start', personaId: speaker.id });
-              }
-              clawdAcc += delta;
+              speakerClawd.delta(delta);
               streamUi.appendText(assistantId, delta);
             },
             onThinking: (delta, assistantId) => {
-              if (!clawdStreamStarted) {
-                clawdStreamStarted = true;
-                emitClawd({ type: 'stream-start', personaId: speaker.id });
-              }
+              speakerClawd.thinking();
               streamUi.appendThinking(assistantId, delta);
             },
           });
           streamUi.flushNow();
-          if (clawdStreamStarted || clawdAcc) {
-            emitClawd({
-              type: 'stream-end',
-              personaId: speaker.id,
-              text: clawdAcc,
-            });
-          }
+          speakerClawd.end();
           streamUi.reset();
         }
       }
@@ -529,6 +533,9 @@ export default function ChatPage() {
         defaultStyleId: styleId,
       });
     } catch (e) {
+      if (!controller.signal.aborted) {
+        emitClawd({ type: 'stream-error' });
+      }
       console.error('[send] 发送失败:', e);
       const { formatStorageError } = await import('../lib/storage-guards');
       alert(formatStorageError(e));
@@ -545,6 +552,7 @@ export default function ChatPage() {
 
   function handleAbort() {
     abortRef.current?.abort();
+    emitClawd({ type: 'stream-abort' });
   }
 
   async function handlePicker(epId: string, m: string) {
@@ -592,6 +600,7 @@ export default function ChatPage() {
     abortRef.current = controller;
     beginChatStream();
     streamUi.beginTurn();
+    const clawd = trackClawd(selectedPersona()?.id);
     try {
       await editUserMessage({
         conversation,
@@ -604,13 +613,18 @@ export default function ChatPage() {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
       });
+      streamUi.flushNow();
+      clawd.end();
     } catch (e) {
+      if (!controller.signal.aborted) emitClawd({ type: 'stream-error' });
       // editUserMessage / streamAssistant 内部本来会把 assistant
       // status 标 'error', 但如果在到达 streamAssistant 之前就炸
       // (事务失败 / prefix 构建失败), 我们至少在 console 留痕,
@@ -632,6 +646,7 @@ export default function ChatPage() {
     abortRef.current = controller;
     beginChatStream();
     streamUi.beginTurn();
+    const clawd = trackClawd(selectedPersona()?.id);
     try {
       await regenerateAssistant({
         conversation,
@@ -643,13 +658,18 @@ export default function ChatPage() {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
       });
+      streamUi.flushNow();
+      clawd.end();
     } catch (e) {
+      if (!controller.signal.aborted) emitClawd({ type: 'stream-error' });
       console.error('[regenerate] 重生成失败:', e);
     } finally {
       endChatStream();
