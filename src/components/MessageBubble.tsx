@@ -229,12 +229,7 @@ function MessageBubble({
             )}
             <div className="wis-ai-body prose-msg">
               {text ? (
-                <BubbleBody
-                  text={text}
-                  truncated={truncated}
-                  rawLen={rawText.length}
-                  streaming={isStreaming || streamingText !== undefined}
-                />
+                <BubbleBody text={text} truncated={truncated} rawLen={rawText.length} />
               ) : isStreaming ? (
                 <span className="stream-cursor" />
               ) : null}
@@ -408,7 +403,6 @@ function MessageBubble({
                 truncated={truncated}
                 rawLen={rawText.length}
                 preserveSoftBreaks
-                streaming={false}
               />
             )}
             {isUser && !editing && userBubbleVariant === 'underline' && (
@@ -919,29 +913,23 @@ function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n)}…` : s;
 }
 
-/** Long bodies skip Markdown (parse/highlight OOMs the tab on switch).
- *  Streaming also stays plain — re-running remark/rehype on every token
- *  dominated long-thread jank; full markdown lands when the turn is done. */
+/** Long bodies skip Markdown (parse/highlight OOMs the tab on switch). */
 function BubbleBody({
   text,
   truncated,
   rawLen,
   preserveSoftBreaks = false,
-  streaming = false,
 }: {
   text: string;
   truncated: boolean;
   rawLen: number;
   preserveSoftBreaks?: boolean;
-  streaming?: boolean;
 }) {
-  const plain = truncated || streaming;
   return (
     <>
-      {plain ? (
+      {truncated ? (
         <pre className="m-0 whitespace-pre-wrap break-words font-sans text-[15px] leading-relaxed">
           {text}
-          {streaming ? <span className="stream-cursor" /> : null}
         </pre>
       ) : (
         <ChatMarkdown text={text} preserveSoftBreaks={preserveSoftBreaks} />
