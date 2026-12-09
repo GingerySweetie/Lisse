@@ -31,17 +31,35 @@
   animation: clawd-pet-pop 280ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
 }
 
-.clawd-pet-stage svg {
+/* Same square the old SVG viewBox fills. Stickers are positioned inside it. */
+.clawd-emote-frame {
+  position: relative;
+  display: block;
   width: 96px;
   height: 96px;
+  flex: 0 0 auto;
+}
+
+.clawd-emote-frame > div,
+.clawd-emote-frame svg {
+  width: 100%;
+  height: 100%;
+  display: block;
   overflow: visible;
   image-rendering: pixelated;
 }
 
-.clawd-pet-stage img {
-  width: 96px;
-  height: 96px;
-  object-fit: contain;
+/* Sticker cells are 12px in a 288px sheet. The SVG draws the same
+   1-cell shell inside a 45-unit viewBox, so 8/15 of this frame makes
+   one sticker cell equal one SVG unit, and the offsets land the shell
+   on the same pixels. */
+.clawd-emote-frame img {
+  position: absolute;
+  width: 53.3333%;
+  height: 53.3333%;
+  left: 23.3333%;
+  top: 40%;
+  object-fit: fill;
   image-rendering: pixelated;
   pointer-events: none;
 }
@@ -102,8 +120,7 @@
     width: 88px;
     height: 88px;
   }
-  .clawd-pet-stage svg,
-  .clawd-pet-stage img {
+  .clawd-pet .clawd-emote-frame {
     width: 80px;
     height: 80px;
   }
@@ -123,12 +140,9 @@
     0 10px 24px rgba(90, 50, 110, 0.12);
 }
 
-.clawd-page-stage svg,
-.clawd-page-stage img {
+.clawd-page-stage .clawd-emote-frame {
   width: 86%;
   height: 86%;
-  object-fit: contain;
-  image-rendering: pixelated;
   filter:
     drop-shadow(0 0 0.6px rgba(90, 70, 110, 0.35))
     drop-shadow(0 8px 10px rgba(60, 40, 70, 0.16));
@@ -156,11 +170,7 @@
   background: rgba(255, 252, 255, 0.95);
 }
 
-.clawd-emote-btn svg,
-.clawd-emote-btn img {
+.clawd-emote-btn .clawd-emote-frame {
   width: 72px;
   height: 72px;
-  object-fit: contain;
-  image-rendering: pixelated;
-  pointer-events: none;
 }
