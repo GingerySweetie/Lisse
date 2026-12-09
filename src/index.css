@@ -1538,6 +1538,35 @@
   list-style: none;
 }
 
+/* Skip layout/paint for off-screen bubbles in long threads. */
+.chat-message-list > li[data-mid] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.chat-load-older {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 8px;
+}
+
+.chat-load-older-btn {
+  border: 0;
+  background: transparent;
+  color: hsla(268, 20%, 40%, 0.7);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 999px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.chat-load-older-btn:hover {
+  color: hsla(268, 30%, 28%, 0.9);
+  background: hsla(268, 30%, 50%, 0.08);
+}
+
 /* One width owner per message role. The old DOM applied 85% to this
  * wrapper and another 82% to the bubble, shrinking user prose to ~70%. */
 .chat-message-row {

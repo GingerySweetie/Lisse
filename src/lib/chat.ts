@@ -154,6 +154,11 @@ export interface SendOptions {
   onDelta?: (delta: string, assistantMessageId: string) => void;
   /** Called on every thinking-text chunk (Anthropic extended thinking). */
   onThinking?: (delta: string, assistantMessageId: string) => void;
+  /**
+   * Active branch already held by the UI. When provided, skips the N-hop
+   * IndexedDB walk in getActiveBranch (big win on long threads).
+   */
+  knownBranch?: Message[];
   signal?: AbortSignal;
 }
 
@@ -178,6 +183,7 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     economy,
     onDelta,
     onThinking,
+    knownBranch,
     signal,
   } = opts;
   const now = Date.now();
@@ -192,7 +198,12 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     throw new Error(formatStorageError(err), { cause: err });
   }
 
-  const branch = await getActiveBranch(conversation);
+  const branch =
+    knownBranch &&
+    knownBranch.length > 0 &&
+    knownBranch[0]?.conversationId === conversation.id
+      ? knownBranch
+      : await getActiveBranch(conversation);
   const parentId = branch.at(-1)?.id ?? null;
 
   const userMessage: Message = {
@@ -524,6 +535,85 @@ export async function regenerateAssistant(opts: {
   return newAssistant;
 }
 
+/**
+ * Reading-session context for the volatile zone.
+ *
+ * Two modes depending on bookAnchor.isAnnotation:
+ *
+ * ① 批注模式 (isAnnotation=true) — user formally annotated a passage.
+ *   The AI sees: title/author, reading progress, the selected passage
+ *   (±800 chars), an explicit anti-spoiler guard, and any nearby margin
+ *   notes. This is the "grounded in the real text" response.
+ *
+ * ② 吐槽模式 (isAnnotation=false/absent) — casual in-reader comment.
+ *   The AI sees: title/author and reading progress only. No book text is
+ *   injected — the response stays conversational without pulling raw prose.
+ */
+async function buildBookContextBlock(branch: Message[]): Promise<string> {
+  if (branch.length === 0) return '';
+  const lastWithAnchor = [...branch]
+    .reverse()
+    .find((m) => m.role === 'user' && m.bookAnchor);
+  const convId = branch[0]?.conversationId;
+  if (!convId) return '';
+  const conv = await db.conversations.get(convId);
+  if (!conv?.bookId) return '';
+  const book = await db.books.get(conv.bookId);
+  if (!book) return '';
+
+  const a = lastWithAnchor?.bookAnchor;
+  const readPos = a?.position ?? book.lastPosition ?? 0;
+  const percent = Math.round((readPos / Math.max(1, book.totalChars)) * 100);
+  const lines: string[] = [];
+
+  if (a?.isAnnotation) {
+    lines.push('# 共读批注');
+    lines.push(
+      `你正在和她一起读《${book.title}》${book.author ? `（${book.author}）` : ''}。`,
+    );
+    lines.push(`她批注时所在位置：约 ${percent}% 处。`);
+
+    if (a.selection) {
+      lines.push(`\n【她标注的段落】\n> ${a.selection.replace(/\n/g, '\n> ')}`);
+    }
+    if (a.excerpt) {
+      lines.push(`\n【段落周边原文（前后约数百字）】\n${a.excerpt}`);
+    }
+
+    try {
+      const notes = await getMarginNotesForContext(book.id, readPos, 5);
+      const withNotes = notes.filter((bm) => bm.note);
+      if (withNotes.length > 0) {
+        lines.push('\n【她在附近的其他批注】');
+        for (const bm of withNotes) {
+          const bmPct = Math.round(
+            (bm.position / Math.max(1, book.totalChars)) * 100,
+          );
+          lines.push(`- 约 ${bmPct}% 处：「${bm.note}」`);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+
+    lines.push(
+      '\n她发来的是对这段原文的正式批注 / 提问。' +
+        '请围绕这段原文给出有深度的回应：可以赏析、联系上下文、对比其他作品，或回答她的问题。' +
+        `\n⚠️ 防剧透：她只读到 ${percent}% 处，请不要主动涉及后续情节。`,
+    );
+  } else {
+    lines.push('# 共读语境');
+    lines.push(
+      `你正在和她一起读《${book.title}》${book.author ? `（${book.author}）` : ''}，她目前读到约 ${percent}% 处。`,
+    );
+    lines.push(
+      '她发来的是阅读途中的随想 / 吐槽 / 闲聊，不一定针对特定段落。正常聊天回应即可。',
+    );
+  }
+
+  return lines.join('\n');
+}
+
 async function streamAssistant(args: {
   assistantMessageId: string;
   /** User message that triggered this assistant turn (for CLWD receipt). */
@@ -561,119 +651,42 @@ async function streamAssistant(args: {
     signal,
   } = args;
 
-  const lastUserText =
-    [...branch].reverse().find((m) => m.role === 'user')?.content ?? '';
-
-  // Reading-session context.
-  //
-  // Two modes depending on bookAnchor.isAnnotation:
-  //
-  // ① 批注模式 (isAnnotation=true) — user formally annotated a passage.
-  //   The AI sees: title/author, reading progress, the selected passage
-  //   (±800 chars), an explicit anti-spoiler guard, and any nearby margin
-  //   notes. This is the "grounded in the real text" response.
-  //
-  // ② 吐槽模式 (isAnnotation=false/absent) — casual in-reader comment.
-  //   The AI sees: title/author and reading progress only. No book text is
-  //   injected — the response stays conversational without pulling raw prose.
-  let bookBlock = '';
-  if (branch.length > 0) {
-    const lastWithAnchor = [...branch]
-      .reverse()
-      .find((m) => m.role === 'user' && m.bookAnchor);
-    const convId = branch[0]?.conversationId;
-    if (convId) {
-      const conv = await db.conversations.get(convId);
-      if (conv?.bookId) {
-        const book = await db.books.get(conv.bookId);
-        if (book) {
-          const a = lastWithAnchor?.bookAnchor;
-          const readPos = a?.position ?? book.lastPosition ?? 0;
-          const percent = Math.round((readPos / Math.max(1, book.totalChars)) * 100);
-          const lines: string[] = [];
-
-          if (a?.isAnnotation) {
-            // ① Annotation mode — inject the local passage so the AI can
-            //   engage with the specific text being annotated.
-            lines.push('# 共读批注');
-            lines.push(
-              `你正在和她一起读《${book.title}》${book.author ? `（${book.author}）` : ''}。`,
-            );
-            lines.push(`她批注时所在位置：约 ${percent}% 处。`);
-
-            // The highlighted passage itself (selection or excerpt).
-            if (a.selection) {
-              lines.push(`\n【她标注的段落】\n> ${a.selection.replace(/\n/g, '\n> ')}`);
-            }
-            // Local context window (±800 chars) for passage grounding.
-            if (a.excerpt) {
-              lines.push(`\n【段落周边原文（前后约数百字）】\n${a.excerpt}`);
-            }
-
-            // Nearby margin notes within the read portion.
-            try {
-              const notes = await getMarginNotesForContext(book.id, readPos, 5);
-              const withNotes = notes.filter((bm) => bm.note);
-              if (withNotes.length > 0) {
-                lines.push('\n【她在附近的其他批注】');
-                for (const bm of withNotes) {
-                  const bmPct = Math.round((bm.position / Math.max(1, book.totalChars)) * 100);
-                  lines.push(`- 约 ${bmPct}% 处：「${bm.note}」`);
-                }
-              }
-            } catch { /* ignore */ }
-
-            lines.push(
-              '\n她发来的是对这段原文的正式批注 / 提问。' +
-              '请围绕这段原文给出有深度的回应：可以赏析、联系上下文、对比其他作品，或回答她的问题。' +
-              `\n⚠️ 防剧透：她只读到 ${percent}% 处，请不要主动涉及后续情节。`,
-            );
-          } else {
-            // ② Casual 吐槽 mode — lightweight header only.
-            lines.push('# 共读语境');
-            lines.push(
-              `你正在和她一起读《${book.title}》${book.author ? `（${book.author}）` : ''}，她目前读到约 ${percent}% 处。`,
-            );
-            lines.push('她发来的是阅读途中的随想 / 吐槽 / 闲聊，不一定针对特定段落。正常聊天回应即可。');
-          }
-
-          bookBlock = lines.join('\n');
-        }
-      }
-    }
-  }
-
-  // Memory is split in two by cache stability:
-  //
-  //   • PINNED facts (long-term memory) — change only when the user pins /
-  //     unpins. Deterministically ordered → byte-stable across turns → they
-  //     live in a CACHED system layer (the tutorial puts 长期记忆 in BP1).
-  //   • Query-scored facts — semantic search keyed off the current user
-  //     message, different every turn → volatile zone after BP4.
-  //
-  // Fetching pinned facts does NOT depend on lastUser: the layer must be
-  // present on every request of the conversation (appearing/disappearing
-  // between requests would shift the prefix and bust the message cache).
-  let pinnedMemoryBlock = '';
-  if (persona) {
-    try {
-      pinnedMemoryBlock = formatPinnedFactsBlock(await getPinnedFacts(persona.id));
-    } catch {
-      pinnedMemoryBlock = '';
-    }
-  }
-
-  let memoryBlock = '';
   const lastUser = [...branch].reverse().find((m) => m.role === 'user');
-  if (persona && lastUser?.content) {
-    try {
-      const facts = await retrieveFacts(persona.id, lastUser.content);
-      // Pinned facts already live in the cached system layer above.
-      memoryBlock = formatFactsBlock(facts.filter((f) => !f.pinned));
-    } catch {
-      memoryBlock = '';
-    }
-  }
+  const lastUserText = lastUser?.content ?? '';
+
+  // Prefetch independent context in parallel. Sequential awaits here used to
+  // block the first model token for hundreds of ms–seconds on long chats
+  // (especially embedding retrieval).
+  const [
+    bookBlock,
+    pinnedMemoryBlock,
+    memoryBlock,
+    settings,
+    diaryBlock,
+    weeklyBlock,
+  ] = await Promise.all([
+    buildBookContextBlock(branch),
+    persona
+      ? getPinnedFacts(persona.id)
+          .then(formatPinnedFactsBlock)
+          .catch(() => '')
+      : Promise.resolve(''),
+    persona && lastUser?.content
+      ? retrieveFacts(persona.id, lastUser.content, {
+          // Don't let a slow embed stall the whole reply.
+          embedTimeoutMs: 1200,
+        })
+          .then((facts) => formatFactsBlock(facts.filter((f) => !f.pinned)))
+          .catch(() => '')
+      : Promise.resolve(''),
+    getSettings(),
+    persona
+      ? formatYesterdayDiaryBlock(persona.id).catch(() => '')
+      : Promise.resolve(''),
+    persona
+      ? formatLastWeekDiaryBlock(persona.id).catch(() => '')
+      : Promise.resolve(''),
+  ]);
 
   const turns: ChatTurn[] = [];
 
@@ -703,8 +716,6 @@ async function streamAssistant(args: {
   //   • healthBlock — steps/HR change through the day (no minute clock)
   //   • statusBlock — gap/typing/quick-state only (no always-on HH:MM)
 
-  const settings = await getSettings();
-
   // BP1: persona (stable — almost never changes)
   if (persona && persona.systemPrompt.trim()) {
     turns.push({ role: 'system', content: persona.systemPrompt });
@@ -729,16 +740,8 @@ async function streamAssistant(args: {
   // Yesterday's diary is byte-stable for the whole local day; only rewrites
   // once at midnight. Last week's 周记 is stable until the next readWeekday.
   // Keeping them HERE (not volatile) is the main 97%+ lever.
-  if (persona) {
-    try {
-      const diaryBlock = await formatYesterdayDiaryBlock(persona.id);
-      if (diaryBlock) turns.push({ role: 'system', content: diaryBlock });
-    } catch { /* diary missing — skip silently */ }
-    try {
-      const weeklyBlock = await formatLastWeekDiaryBlock(persona.id);
-      if (weeklyBlock) turns.push({ role: 'system', content: weeklyBlock });
-    } catch { /* weekly diary missing — skip silently */ }
-  }
+  if (diaryBlock) turns.push({ role: 'system', content: diaryBlock });
+  if (weeklyBlock) turns.push({ role: 'system', content: weeklyBlock });
   // Capability blurbs only when the surface can use them — pure companion
   // chat was paying ~400–600 cached toks on every cold start for nothing.
   if (settings.toolsEnabled || settings.workshopHandoffEnabled) {
