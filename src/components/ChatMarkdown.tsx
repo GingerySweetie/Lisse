@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkBreaks from 'remark-breaks';
@@ -10,8 +11,10 @@ import remarkGfm from 'remark-gfm';
  * Chinese text against the actual line box. User-authored newlines are
  * different: they came from an explicit Enter/Shift+Enter gesture and should
  * survive in the sent bubble, as they do in Claude.
+ *
+ * Memoized: streaming used to re-parse every bubble's markdown on each token.
  */
-export default function ChatMarkdown({
+function ChatMarkdown({
   text,
   preserveSoftBreaks = false,
 }: {
@@ -29,3 +32,5 @@ export default function ChatMarkdown({
     </ReactMarkdown>
   );
 }
+
+export default memo(ChatMarkdown);
