@@ -1181,6 +1181,9 @@ export async function createConversation(opts?: {
 }
 
 export async function deleteConversation(id: string): Promise<void> {
+  // Empty / missing id makes IndexedDB reject the key. Never fall through
+  // to an unscoped delete — that would look like every chat vanished.
+  if (!id) return;
   await db.transaction('rw', db.conversations, db.messages, async () => {
     await db.messages.where({ conversationId: id }).delete();
     await db.conversations.delete(id);

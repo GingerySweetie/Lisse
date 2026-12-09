@@ -24,9 +24,11 @@ export function setActiveConsultConversationId(id: string | null): void {
 
 export async function listConsultConversations(): Promise<Conversation[]> {
   const rows = await db.conversations
-    .where({ room: 'consult' })
+    .where('room')
+    .equals('consult')
     .sortBy('updatedAt');
-  return rows.reverse();
+  // Index hit is not enough — never hand a non-consult row to the delete UI.
+  return rows.filter((c) => c.room === 'consult').reverse();
 }
 
 export async function createConsultConversation(opts?: {
