@@ -542,9 +542,9 @@ class LisseDB extends Dexie {
       kv: 'key',
     });
 
-    // v24: compound index for sibling lookups (branch switcher). Without it,
-    // getSiblings() scans conversationId then filters parentId — N times on
-    // long threads when every bubble eagerly queried siblings.
+    // v24: compound index for sibling lookups (branch switcher).
+    // Null parentId (conversation roots) is not a valid IndexedDB key, so
+    // getSiblings() must not query this index for those rows.
     this.version(24).stores({
       messages:
         'id, conversationId, parentId, createdAt, personaId, [conversationId+createdAt], [conversationId+parentId]',

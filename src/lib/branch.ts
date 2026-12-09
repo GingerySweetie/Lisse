@@ -1,5 +1,8 @@
 import { db } from '../db';
 import type { Conversation, Message } from '../types';
+import { siblingIndexKey } from './sibling-key';
+
+export { siblingIndexKey };
 
 /**
  * Walk from root to the conversation's currentLeaf using an already-loaded
@@ -50,8 +53,22 @@ export async function getActiveBranch(
  * Get the sibling messages at the same parent. Used by the branch switcher UI.
  */
 export async function getSiblings(message: Message): Promise<Message[]> {
+  const key = siblingIndexKey(message);
+  if (!key) {
+    // Roots (parentId null) cannot use the compound index. Scan this
+    // conversation and keep rows whose parent is also null.
+    if (!message.conversationId) return [];
+    const rows = await db.messages
+      .where('conversationId')
+      .equals(message.conversationId)
+      .toArray();
+    return rows
+      .filter((m) => m.parentId == null)
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }
   return db.messages
-    .where({ conversationId: message.conversationId, parentId: message.parentId })
+    .where('[conversationId+parentId]')
+    .equals(key)
     .sortBy('createdAt');
 }
 
