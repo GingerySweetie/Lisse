@@ -1,6 +1,10 @@
-import { useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db';
+import {
+  shimmerOpacity,
+  type ShimmerKind,
+} from '../lib/billing-shimmer';
 
 /**
  * Billing — 极简日配额视图.
@@ -14,9 +18,10 @@ import { db } from '../db';
  * 设置页里手动改的话写一个 "今日 override", 第二天 0:00 自动失效
  * 回到 Dexie auto.
  *
- * 性能: 没有 SVG filter (feGaussianBlur 在数千 circle 上是性能毒
- * 药). sparkle 只用 opacity animation, will-change: opacity 让 GPU
- * 接管. sparkle 总数约 2500 个.
+ * 性能: 几何面仍是约 300 个 polygon (没有 SVG filter). 闪点不再是
+ * 几千个带 will-change 的 circle — 点进数字时整页卸掉会把主线程堵住.
+ * 闪点改由一张 canvas 按原来的 keyframe 曲线画, 画面不变. 点进设置
+ * 时海面组件不重绘, 设置层先盖住, 下一帧再把海面藏起来并停掉动画.
  */
 
 const COLS = 10;
@@ -171,126 +176,260 @@ function buildMesh(seed: number): Triangle[] {
   });
 }
 
-function GeoSea({ ratio, mesh }: { ratio: number; mesh: Triangle[] }) {
-  const waterLine = 1 - Math.min(ratio, 1.15) * 0.95;
-  const isDrowned = ratio >= 0.95;
+interface DrawSpark {
+  x: number;
+  y: number;
+  delay: number;
+  dur: number;
+  size: number;
+  kind: ShimmerKind;
+}
+
+/** Same membership and draw order as the old SVG circle layers. */
+function collectSparkles(
+  mesh: Triangle[],
+  waterLine: number,
+  isDrowned: boolean,
+): DrawSpark[] {
+  const out: DrawSpark[] = [];
+  for (const tri of mesh) {
+    if (tri.depth > waterLine + 0.02) continue;
+    for (const sp of tri.sparkles) {
+      out.push({
+        x: sp.x,
+        y: sp.y,
+        delay: sp.delay,
+        dur: sp.dur,
+        size: sp.size,
+        kind: 'dot',
+      });
+    }
+  }
+  if (isDrowned) return out;
+
+  let accents = 0;
+  for (const tri of mesh) {
+    if (tri.depth >= waterLine - 0.03) continue;
+    if (accents >= 30) break;
+    accents++;
+    out.push({
+      x: tri.cx + tri.hueShift,
+      y: tri.cy + tri.lightShift * 2,
+      delay: tri.sparkles[0].delay,
+      dur: 4.8 + tri.lightShift * 0.3,
+      size: 1,
+      kind: 'accent',
+    });
+  }
+  for (const tri of mesh) {
+    if (tri.depth >= waterLine) continue;
+    let si = 0;
+    for (let i = 0; i < tri.sparkles.length; i++) {
+      if (i % 3 !== 0) continue;
+      const sp = tri.sparkles[i];
+      out.push({
+        x: sp.x + si * 1.2,
+        y: sp.y - si * 0.6,
+        delay: sp.delay * 1.2,
+        dur: 0.5 + sp.dur * 0.5,
+        size: 0.25 + sp.size * 0.2,
+        kind: 'dust',
+      });
+      si++;
+    }
+  }
+  return out;
+}
+
+const POLY_STYLE = { transition: 'fill 0.7s ease' } as const;
+
+const SeaPolygon = memo(function SeaPolygon({
+  points,
+  fill,
+  stroke,
+  strokeWidth,
+}: {
+  points: string;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+}) {
+  return (
+    <polygon
+      points={points}
+      fill={fill}
+      stroke={stroke}
+      strokeWidth={strokeWidth}
+      style={POLY_STYLE}
+    />
+  );
+});
+
+function SparkleCanvas({
+  sparkles,
+  pauseRef,
+  resumeRef,
+}: {
+  sparkles: DrawSpark[];
+  pauseRef: { current: boolean };
+  resumeRef: { current: (() => void) | null };
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const sparksRef = useRef(sparkles);
+
+  useEffect(() => {
+    sparksRef.current = sparkles;
+  }, [sparkles]);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: true });
+    if (!ctx) return;
+
+    const t0 = performance.now();
+    let raf = 0;
+    let stopped = false;
+
+    const draw = (now: number) => {
+      raf = 0;
+      if (stopped || pauseRef.current || document.hidden) return;
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const w = Math.max(1, Math.round(rect.width * dpr));
+      const h = Math.max(1, Math.round(rect.height * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      // Same non-uniform stretch as the SVG's preserveAspectRatio="none".
+      ctx.setTransform(w / W, 0, 0, h / H, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      const elapsed = (now - t0) / 1000;
+      const list = sparksRef.current;
+      for (let i = 0; i < list.length; i++) {
+        const sp = list[i];
+        if (elapsed < sp.delay || sp.dur <= 0) continue;
+        const progress = ((elapsed - sp.delay) % sp.dur) / sp.dur;
+        const opacity = shimmerOpacity(sp.kind, progress);
+        if (opacity < 0.015) continue;
+        ctx.globalAlpha = opacity;
+        ctx.beginPath();
+        ctx.ellipse(sp.x, sp.y, sp.size, sp.size, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      raf = requestAnimationFrame(draw);
+    };
+
+    const kick = () => {
+      if (stopped || raf) return;
+      raf = requestAnimationFrame(draw);
+    };
+    resumeRef.current = kick;
+    kick();
+    document.addEventListener('visibilitychange', kick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+      if (resumeRef.current === kick) resumeRef.current = null;
+      document.removeEventListener('visibilitychange', kick);
+    };
+  }, [pauseRef, resumeRef]);
 
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      preserveAspectRatio="none"
-      style={{ width: '100%', height: '100%', display: 'block' }}
-    >
-      {mesh.map((tri) => {
-        const isSea = tri.depth > waterLine;
-        const nearEdge = Math.abs(tri.depth - waterLine) < 0.06;
-
-        let fill: string;
-        if (isSea) {
-          const d = Math.min(
-            (tri.depth - waterLine) / Math.max(1 - waterLine, 0.01),
-            1,
-          );
-          const h = 205 + tri.hueShift;
-          const s = isDrowned ? 25 + d * 15 : 30 + d * 20;
-          const l = isDrowned
-            ? 72 + d * 8 + tri.lightShift
-            : 78 - d * 12 + tri.lightShift;
-          fill = `hsl(${h}, ${s}%, ${Math.max(60, Math.min(92, l))}%)`;
-        } else {
-          const d = Math.min(
-            (waterLine - tri.depth) / Math.max(waterLine, 0.01),
-            1,
-          );
-          const h = 275 + tri.hueShift * 0.4;
-          const s = 18 + d * 8;
-          const l = 88 + d * 4 + tri.lightShift * 0.3;
-          fill = `hsl(${h}, ${s}%, ${Math.max(85, Math.min(96, l))}%)`;
-        }
-
-        return (
-          <polygon
-            key={tri.id}
-            points={tri.points}
-            fill={fill}
-            stroke={
-              nearEdge && !isDrowned
-                ? 'rgba(200,210,235,0.5)'
-                : isSea
-                  ? 'rgba(190,215,240,0.15)'
-                  : 'rgba(220,210,235,0.12)'
-            }
-            strokeWidth={nearEdge ? 1 : 0.4}
-            style={{ transition: 'fill 0.7s ease' }}
-          />
-        );
-      })}
-
-      {/* main sparkle layer */}
-      {mesh
-        .filter((tri) => tri.depth <= waterLine + 0.02)
-        .flatMap((tri) =>
-          tri.sparkles.map((sp, si) => (
-            <circle
-              key={`s${tri.id}-${si}`}
-              cx={sp.x}
-              cy={sp.y}
-              r={sp.size}
-              fill="white"
-              opacity={0}
-              style={{
-                willChange: 'opacity',
-                animation: `shimmerDot ${sp.dur}s ${sp.delay}s ease-in-out infinite`,
-              }}
-            />
-          )),
-        )}
-
-      {/* accent sparkles — 30 only */}
-      {!isDrowned &&
-        mesh
-          .filter((tri) => tri.depth < waterLine - 0.03)
-          .slice(0, 30)
-          .map((tri) => (
-            <circle
-              key={`b-${tri.id}`}
-              cx={tri.cx + tri.hueShift}
-              cy={tri.cy + tri.lightShift * 2}
-              r={1.0}
-              fill="white"
-              opacity={0}
-              style={{
-                willChange: 'opacity',
-                animation: `shimmerAccent ${4.8 + tri.lightShift * 0.3}s ${tri.sparkles[0].delay}s ease-in-out infinite`,
-              }}
-            />
-          ))}
-
-      {/* dust layer — every 3rd of main reused */}
-      {!isDrowned &&
-        mesh
-          .filter((tri) => tri.depth < waterLine)
-          .flatMap((tri) =>
-            tri.sparkles
-              .filter((_, i) => i % 3 === 0)
-              .map((sp, si) => (
-                <circle
-                  key={`d-${tri.id}-${si}`}
-                  cx={sp.x + si * 1.2}
-                  cy={sp.y - si * 0.6}
-                  r={0.25 + sp.size * 0.2}
-                  fill="white"
-                  opacity={0}
-                  style={{
-                    willChange: 'opacity',
-                    animation: `shimmerDust ${0.5 + sp.dur * 0.5}s ${sp.delay * 1.2}s ease-in-out infinite`,
-                  }}
-                />
-              )),
-          )}
-    </svg>
+    <canvas
+      ref={ref}
+      aria-hidden
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+      }}
+    />
   );
 }
+
+const GeoSea = memo(function GeoSea({
+  ratio,
+  mesh,
+  pauseRef,
+  resumeRef,
+}: {
+  ratio: number;
+  mesh: Triangle[];
+  pauseRef: { current: boolean };
+  resumeRef: { current: (() => void) | null };
+}) {
+  const waterLine = 1 - Math.min(ratio, 1.15) * 0.95;
+  const isDrowned = ratio >= 0.95;
+  const sparkles = useMemo(
+    () => collectSparkles(mesh, waterLine, isDrowned),
+    [mesh, waterLine, isDrowned],
+  );
+
+  return (
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        preserveAspectRatio="none"
+        style={{ width: '100%', height: '100%', display: 'block' }}
+      >
+        {mesh.map((tri) => {
+          const isSea = tri.depth > waterLine;
+          const nearEdge = Math.abs(tri.depth - waterLine) < 0.06;
+
+          let fill: string;
+          if (isSea) {
+            const d = Math.min(
+              (tri.depth - waterLine) / Math.max(1 - waterLine, 0.01),
+              1,
+            );
+            const h = 205 + tri.hueShift;
+            const s = isDrowned ? 25 + d * 15 : 30 + d * 20;
+            const l = isDrowned
+              ? 72 + d * 8 + tri.lightShift
+              : 78 - d * 12 + tri.lightShift;
+            fill = `hsl(${h}, ${s}%, ${Math.max(60, Math.min(92, l))}%)`;
+          } else {
+            const d = Math.min(
+              (waterLine - tri.depth) / Math.max(waterLine, 0.01),
+              1,
+            );
+            const h = 275 + tri.hueShift * 0.4;
+            const s = 18 + d * 8;
+            const l = 88 + d * 4 + tri.lightShift * 0.3;
+            fill = `hsl(${h}, ${s}%, ${Math.max(85, Math.min(96, l))}%)`;
+          }
+
+          return (
+            <SeaPolygon
+              key={tri.id}
+              points={tri.points}
+              fill={fill}
+              stroke={
+                nearEdge && !isDrowned
+                  ? 'rgba(200,210,235,0.5)'
+                  : isSea
+                    ? 'rgba(190,215,240,0.15)'
+                    : 'rgba(220,210,235,0.12)'
+              }
+              strokeWidth={nearEdge ? 1 : 0.4}
+            />
+          );
+        })}
+      </svg>
+      <SparkleCanvas
+        sparkles={sparkles}
+        pauseRef={pauseRef}
+        resumeRef={resumeRef}
+      />
+    </div>
+  );
+});
 
 interface SettingsDraft {
   salary: string;
@@ -364,9 +503,7 @@ function SettingsPage({
         flexDirection: 'column',
       }}
     >
-      <style>{`@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300&display=swap');
-        .min-input { border: none; outline: none; background: none; }
-      `}</style>
+      <style>{`.min-input { border: none; outline: none; background: none; }`}</style>
 
       <div
         onClick={save}
@@ -469,6 +606,22 @@ function SettingsPage({
 
 export default function BillingPage() {
   const [page, setPage] = useState<'main' | 'settings'>('main');
+  // Flipped a frame after settings opens, so the tap itself only mounts
+  // the form. Cleared synchronously on the way back so the sea doesn't
+  // blink out from under the closing form.
+  const [seaHidden, setSeaHidden] = useState(false);
+  const pauseSparkles = useRef(false);
+  const resumeSparkles = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    pauseSparkles.current = page === 'settings';
+    if (page === 'main') {
+      resumeSparkles.current?.();
+      return;
+    }
+    const id = requestAnimationFrame(() => setSeaHidden(true));
+    return () => cancelAnimationFrame(id);
+  }, [page]);
 
   const [finance, setFinance] = useState<FinanceConfig>(loadFinance);
   const [override, setOverride] = useState<SpentOverride | null>(
@@ -532,77 +685,84 @@ export default function BillingPage() {
     }
   }
 
-  if (page === 'settings') {
-    return (
-      <SettingsPage
-        finance={finance}
-        spentBaseline={spent}
-        onSave={handleSave}
-        onBack={() => setPage('main')}
-      />
-    );
-  }
-
   return (
-    <div
-      style={{
-        position: 'relative',
-        width: '100%',
-        height: '100%',
-        overflow: 'hidden',
-        background: isDrowned
-          ? 'linear-gradient(180deg, #d0dff0 0%, #c0d5ea 100%)'
-          : 'linear-gradient(180deg, #f5f0f8 0%, #efe8f4 100%)',
-        transition: 'background 0.8s ease',
-        fontFamily:
-          "'Hiragino Sans','PingFang SC','Noto Sans SC',system-ui,sans-serif",
-      }}
-    >
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300&display=swap');
-        @keyframes shimmerDot {
-          0%, 100% { opacity: 0; }
-          3% { opacity: 1; }
-          6% { opacity: 0; }
-        }
-        @keyframes shimmerAccent {
-          0%, 100% { opacity: 0; }
-          2% { opacity: 1; }
-          5% { opacity: 0; }
-        }
-        @keyframes shimmerDust {
-          0%, 100% { opacity: 0; }
-          2% { opacity: 0.85; }
-          4% { opacity: 0; }
-        }
-      `}</style>
-
-      <div style={{ position: 'absolute', inset: 0 }}>
-        <GeoSea ratio={ratio} mesh={mesh} />
-      </div>
-
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
       <div
-        onClick={() => setPage('settings')}
         style={{
           position: 'absolute',
-          top: 'calc(48px + env(safe-area-inset-top, 0px))',
-          right: 36,
-          padding: '8px 12px',
-          margin: '-8px -12px',
-          fontSize: 42,
-          fontWeight: 300,
-          fontFamily: "'Cormorant Garamond',serif",
-          letterSpacing: -0.5,
-          lineHeight: 1,
-          color: 'rgba(255,255,255,0.9)',
-          textShadow: '0 1px 8px rgba(80,120,180,0.15)',
-          cursor: 'pointer',
-          userSelect: 'none',
-          WebkitTapHighlightColor: 'transparent',
+          inset: 0,
+          overflow: 'hidden',
+          background: isDrowned
+            ? 'linear-gradient(180deg, #d0dff0 0%, #c0d5ea 100%)'
+            : 'linear-gradient(180deg, #f5f0f8 0%, #efe8f4 100%)',
+          transition: 'background 0.8s ease',
+          fontFamily:
+            "'Hiragino Sans','PingFang SC','Noto Sans SC',system-ui,sans-serif",
+          visibility: seaHidden ? 'hidden' : 'visible',
+          contain: 'layout paint',
         }}
       >
-        {isOver ? `−${spent - dailyBudget}` : remaining.toFixed(0)}
+        <div style={{ position: 'absolute', inset: 0 }}>
+          <GeoSea
+            ratio={ratio}
+            mesh={mesh}
+            pauseRef={pauseSparkles}
+            resumeRef={resumeSparkles}
+          />
+        </div>
+
+        <div
+          onClick={() => {
+            // Stop the sparkle loop before React commits, so the tap
+            // frame only has to mount the settings form.
+            pauseSparkles.current = true;
+            setPage('settings');
+          }}
+          style={{
+            position: 'absolute',
+            top: 'calc(48px + env(safe-area-inset-top, 0px))',
+            right: 36,
+            padding: '8px 12px',
+            margin: '-8px -12px',
+            fontSize: 42,
+            fontWeight: 300,
+            fontFamily: "'Cormorant Garamond',serif",
+            letterSpacing: -0.5,
+            lineHeight: 1,
+            color: 'rgba(255,255,255,0.9)',
+            textShadow: '0 1px 8px rgba(80,120,180,0.15)',
+            cursor: 'pointer',
+            userSelect: 'none',
+            WebkitTapHighlightColor: 'transparent',
+            touchAction: 'manipulation',
+          }}
+        >
+          {isOver ? `−${spent - dailyBudget}` : remaining.toFixed(0)}
+        </div>
       </div>
+
+      {page === 'settings' && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 1,
+            background: '#fbf9fd',
+          }}
+        >
+          <SettingsPage
+            finance={finance}
+            spentBaseline={spent}
+            onSave={handleSave}
+            onBack={() => {
+              pauseSparkles.current = false;
+              setSeaHidden(false);
+              setPage('main');
+              resumeSparkles.current?.();
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

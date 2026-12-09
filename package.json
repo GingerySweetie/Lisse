@@ -30,7 +30,8 @@
     "test:stream-activity": "node --experimental-strip-types --test scripts/test-stream-activity.mjs",
     "test:stream-ui": "node --experimental-strip-types --test scripts/test-stream-ui.mjs",
     "test:storage-persist": "node --experimental-strip-types --test scripts/test-storage-persist.mjs",
-    "test:data-sentinel": "node --experimental-strip-types --test scripts/test-data-sentinel.mjs"
+    "test:data-sentinel": "node --experimental-strip-types --test scripts/test-data-sentinel.mjs",
+    "test:billing-shimmer": "node --experimental-strip-types --test scripts/test-billing-shimmer.mjs"
   },
   "dependencies": {
     "@capacitor/app": "8.1.0",
