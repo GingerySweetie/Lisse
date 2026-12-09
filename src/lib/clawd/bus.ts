@@ -3,11 +3,17 @@
  * without importing the UI component.
  */
 
+import type { ClawdEmoteId } from '../../components/clawd/emotes';
+
 export type ClawdBusEvent =
-  | { type: 'user-send'; personaId?: string | null }
+  | { type: 'user-send'; personaId?: string | null; deepThink?: boolean }
   | { type: 'stream-start'; personaId?: string | null }
+  | { type: 'stream-thinking'; personaId?: string | null }
   | { type: 'stream-end'; personaId?: string | null; text: string }
-  | { type: 'assistant-text'; personaId?: string | null; text: string };
+  | { type: 'assistant-text'; personaId?: string | null; text: string }
+  | { type: 'stream-abort' }
+  | { type: 'stream-error' }
+  | { type: 'preview'; emote: ClawdEmoteId };
 
 type Listener = (event: ClawdBusEvent) => void;
 

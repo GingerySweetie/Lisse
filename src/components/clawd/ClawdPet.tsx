@@ -17,12 +17,17 @@ import {
   moodFromCalendar,
   moodFromMessage,
   moodFromRoute,
+  moodOnAbort,
+  moodOnError,
+  moodWhileWaiting,
 } from '../../lib/clawd/mood';
 import {
   CLAWD_EMOTE_META,
   getClawdSvg,
+  isClawdSvgId,
   type ClawdEmoteId,
 } from './emotes';
+import { CLAWD_STICKER_META, isClawdStickerId, stickerUrl } from './stickers';
 import './clawd-pet.css';
 
 const POS_KEY = 'lisse.clawd.pos';
@@ -79,7 +84,11 @@ function clampPos(x: number, y: number, size: number): Pos {
 }
 
 function labelFor(id: ClawdEmoteId): string {
-  return CLAWD_EMOTE_META.find((m) => m.id === id)?.name ?? id;
+  return (
+    CLAWD_EMOTE_META.find((m) => m.id === id)?.name ??
+    CLAWD_STICKER_META.find((m) => m.id === id)?.name ??
+    id
+  );
 }
 
 function resolveBaseMood(pathname: string): ClawdEmoteId {
@@ -134,6 +143,10 @@ export default function ClawdPet() {
   } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const livePos = useRef(pos);
+  /** Last place the user (or the default corner) actually chose.
+   *  Resize only clamps the on-screen copy, so growing the window
+   *  puts the pet back instead of leaving it where the narrow viewport pushed it. */
+  const intendedRef = useRef(pos);
 
   // Keep hide timer alive across mounts.
   useEffect(() => {
@@ -202,16 +215,61 @@ export default function ClawdPet() {
       }, holdMs);
     }
 
+    const phase = { current: 'idle' as 'idle' | 'wait' | 'deep' };
+
     function onEvent(event: ClawdBusEvent) {
+      if (event.type === 'preview') {
+        phase.current = 'idle';
+        react(event.emote, 20_000);
+        return;
+      }
+      if (event.type === 'stream-abort') {
+        phase.current = 'idle';
+        react(moodOnAbort(), REACTION_MS);
+        return;
+      }
+      if (event.type === 'stream-error') {
+        phase.current = 'idle';
+        react(moodOnError(), REACTION_MS);
+        return;
+      }
       if (event.type === 'user-send') {
-        react('listening', WAITING_MS);
+        phase.current = event.deepThink ? 'deep' : 'wait';
+        react(
+          moodWhileWaiting({
+            personaId: event.personaId,
+            deepThink: event.deepThink,
+            phase: 'send',
+          }),
+          WAITING_MS,
+        );
+        return;
+      }
+      if (event.type === 'stream-thinking') {
+        phase.current = 'deep';
+        react(
+          moodWhileWaiting({
+            personaId: event.personaId,
+            phase: 'thinking',
+          }),
+          WAITING_MS,
+        );
         return;
       }
       if (event.type === 'stream-start') {
-        react(isRirichan(event.personaId) ? 'listening' : 'coding', WAITING_MS);
+        if (phase.current === 'deep') return;
+        phase.current = 'wait';
+        react(
+          moodWhileWaiting({
+            personaId: event.personaId,
+            phase: 'stream',
+          }),
+          WAITING_MS,
+        );
         return;
       }
       if (event.type === 'stream-end' || event.type === 'assistant-text') {
+        phase.current = 'idle';
         const fromMsg = moodFromMessage(event.text);
         const next =
           fromMsg ??
@@ -227,9 +285,18 @@ export default function ClawdPet() {
 
   useEffect(() => {
     function onResize() {
-      const next = clampPos(livePos.current.x, livePos.current.y, PET_SIZE);
+      const next = clampPos(
+        intendedRef.current.x,
+        intendedRef.current.y,
+        PET_SIZE,
+      );
       livePos.current = next;
       setPos(next);
+      const el = rootRef.current;
+      if (el) {
+        el.style.left = `${next.x}px`;
+        el.style.top = `${next.y}px`;
+      }
     }
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -303,6 +370,7 @@ export default function ClawdPet() {
     }
     const next = clampPos(livePos.current.x, livePos.current.y, PET_SIZE);
     livePos.current = next;
+    intendedRef.current = next;
     setPos(next);
     savePos(next);
     if (!drag.moved) {
@@ -349,11 +417,13 @@ export default function ClawdPet() {
       title="Clawd · 拖动移动 · 右键暂藏 30 分钟"
     >
       {bubble && <div className="clawd-pet-bubble">{bubble}</div>}
-      <div
-        className="clawd-pet-stage"
-        key={emote}
-        dangerouslySetInnerHTML={{ __html: getClawdSvg(emote) }}
-      />
+      <div className="clawd-pet-stage" key={emote}>
+        {isClawdStickerId(emote) ? (
+          <img src={stickerUrl(emote)} alt="" draggable={false} />
+        ) : isClawdSvgId(emote) ? (
+          <div dangerouslySetInnerHTML={{ __html: getClawdSvg(emote) }} />
+        ) : null}
+      </div>
     </div>,
     document.body,
   );
