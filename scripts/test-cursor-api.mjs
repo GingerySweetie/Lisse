@@ -5,9 +5,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  explainCursorAuthError,
   isLoopbackHost,
   isStreamGoneMessage,
   isTerminalRunStatus,
+  normalizeCursorApiKey,
   PROXY_BASE,
   resolveCursorApiBase,
   toGithubRepoUrl,
@@ -28,6 +30,28 @@ test('isTerminalRunStatus', () => {
     assert.equal(isTerminalRunStatus(s), true);
   }
   assert.equal(isTerminalRunStatus('RUNNING'), false);
+});
+
+test('normalizeCursorApiKey strips paste noise', () => {
+  assert.equal(normalizeCursorApiKey('  cursor_abc  '), 'cursor_abc');
+  assert.equal(normalizeCursorApiKey('Bearer crsr_abc'), 'crsr_abc');
+  assert.equal(normalizeCursorApiKey('"cursor_abc"'), 'cursor_abc');
+  assert.equal(normalizeCursorApiKey('grok_abc\n'), 'grok_abc');
+});
+
+test('explainCursorAuthError points grok_ team keys at a personal key', () => {
+  const msg = explainCursorAuthError(
+    401,
+    'error',
+    'Invalid Service Token',
+    'grok_teamkey',
+  );
+  assert.match(msg, /grok_/);
+  assert.match(msg, /Run agents/);
+  assert.equal(
+    explainCursorAuthError(500, 'error', 'boom', 'cursor_abc'),
+    'boom',
+  );
 });
 
 test('resolveCursorApiBase honors explicit override', () => {

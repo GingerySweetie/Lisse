@@ -51,6 +51,7 @@ import {
   isTerminalRunStatus,
   listCursorAgents,
   listCursorModels,
+  normalizeCursorApiKey,
   PROXY_BASE,
   resolveCursorApiBase,
   setStoredCursorApiBase,
@@ -263,17 +264,24 @@ export default function WorkshopPage() {
   async function handleCursorConnect() {
     setCursorError('');
     setCursorConnecting(true);
+    const key = normalizeCursorApiKey(cursorKey);
     try {
-      setStoredCursorApiKey(cursorKey.trim());
+      if (key !== cursorKey) setCursorKey(key);
+      setStoredCursorApiKey(key);
       setStoredCursorApiBase(cursorBase.trim());
-      const me = await verifyCursorApiKey(cursorKey.trim(), cursorBase.trim() || undefined);
+      const me = await verifyCursorApiKey(key, cursorBase.trim() || undefined);
       setCursorMe(me);
-      const models = await listCursorModels(cursorKey.trim(), cursorBase.trim() || undefined);
-      setCursorModels(models);
-      if (!cursorModelId && models.length > 0) {
-        const def =
-          models.find((m) => m.variants?.some((v) => v.isDefault)) ?? models[0];
-        setCursorModelId(def.id);
+      try {
+        const models = await listCursorModels(key, cursorBase.trim() || undefined);
+        setCursorModels(models);
+        if (!cursorModelId && models.length > 0) {
+          const def =
+            models.find((m) => m.variants?.some((v) => v.isDefault)) ?? models[0];
+          setCursorModelId(def.id);
+        }
+      } catch {
+        // /v1/me succeeded. Model list is optional; omit model to use the account default.
+        setCursorModels([]);
       }
       localStorage.setItem(GH_REPO_KEY, repoInput);
       void refreshCursorAgents();
@@ -1196,7 +1204,7 @@ function CursorSetupCard({
                     type={showKey ? 'text' : 'password'}
                     value={apiKey}
                     onChange={(e) => onApiKeyChange(e.target.value)}
-                    placeholder="从 cursor.com/dashboard/api 创建"
+                    placeholder="个人 Key，cursor_ / crsr_ 开头"
                     className="workshop-input flex-1"
                     autoComplete="off"
                   />
@@ -1209,14 +1217,16 @@ function CursorSetupCard({
                   </button>
                 </div>
                 <p className="mt-1 text-[11px] text-ink-400">
-                  Key 只存在浏览器本地。用量计入该 Cursor 账号。
+                  Key 只存在浏览器本地，用量计入该 Cursor 账号。改版后的团队 Key（
+                  <code className="rounded bg-ink-50 px-1">grok_</code>
+                  ）Cloud Agents 不认。请在 API Keys 的 <span className="text-ink-600">User</span> 页新建个人 Key，勾选 Run agents。
                   <a
                     href="https://cursor.com/dashboard/api"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="ml-1 text-sky-600 underline"
                   >
-                    创建 Key →
+                    打开 API Keys →
                   </a>
                 </p>
               </div>
