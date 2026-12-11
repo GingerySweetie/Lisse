@@ -358,6 +358,26 @@ export interface AppSettings {
    *  inject it into chat until the next readWeekday. Personal facts from
    *  the 周记 (健康 / 体检 / 具体事件) go into memory when configured. */
   weeklyDiary?: WeeklyDiarySettings;
+
+  // ─── Weekly conversation backup ───
+  /** On weekday at writeHour, write conversations into the chosen folder.
+   *  Format is markdown / text (ZIP) or one re-importable JSON file.
+   *  Default off until a folder is picked. */
+  conversationBackup?: ConversationBackupSettings;
+}
+
+/** Weekly export of conversations into a user-chosen folder. */
+export interface ConversationBackupSettings {
+  /** Master switch. Default off. */
+  enabled: boolean;
+  /** Local weekday (0=Sun … 6=Sat). Default 0 (Sunday). */
+  weekday: number;
+  /** Local hour (0–23) on/after weekday when the file is written. Default 9. */
+  writeHour: number;
+  /** markdown / text → ZIP of one file per chat. json → one re-importable bundle. */
+  format: 'markdown' | 'text' | 'json';
+  /** Full branch tree, or the active branch only. */
+  scope: 'branch' | 'tree';
 }
 
 /** Settings for the nightly persona diary writer. */
