@@ -21,6 +21,7 @@
 - [x] 全量备份 / 恢复（含 endpoints / 人格 / 对话 / 消息 / 记忆 / 设置）
 - [x] 单条对话导出（聊天页右上角下载按钮 → Markdown / TXT / JSON）
 - [x] 批量对话导出（`/data` 页 → ZIP，可选当前分支或完整树）
+- [x] 每周自动备份对话到指定文件夹（`/data` 页，Markdown / TXT / JSON 自选；App 没打开会在下次打开时补上这一周）
 - [x] 人格记忆导出为 Markdown（按分类分组）
 - [x] **跨对话记忆（D 级）**：每轮对话结束后台抽取事实 → 存入 persona 记忆池 → 下轮按相似度检索 top-K 注入 system prompt。支持手工添加、置顶、归档、按人格隔离。
 - [x] **对话中主动记忆管理**：开启工具调用后，模型可按语境调用 `remember` / `recall` / `update_memory` / `forget_memory` 写入、检索、改写或归档记忆（近重复自动合并更新）。

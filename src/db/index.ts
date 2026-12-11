@@ -796,6 +796,13 @@ const DEFAULT_SETTINGS: AppSettings = {
     writeHour: 9,
     personaIds: [],
   },
+  conversationBackup: {
+    enabled: false,
+    weekday: 0,
+    writeHour: 9,
+    format: 'json',
+    scope: 'tree',
+  },
 };
 
 export async function getSettings(): Promise<AppSettings> {

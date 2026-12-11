@@ -6,6 +6,7 @@ import ClawdPet from './clawd/ClawdPet';
 import { bootstrapBehavior, recordVisibilityChange } from '../lib/behavior';
 import { bootstrapDiary } from '../lib/diary';
 import { bootstrapWeeklyDiary } from '../lib/weekly-diary';
+import { bootstrapConversationBackup } from '../lib/conversation-backup';
 import { bootstrapProactiveNudge } from '../lib/proactive-nudge';
 import { bootstrapTravelDaemon } from '../lib/travel';
 import { resetStatusBar } from '../lib/status-bar';
@@ -38,6 +39,7 @@ export default function Layout() {
     bootstrapTravelDaemon();
     bootstrapDiary();
     bootstrapWeeklyDiary();
+    bootstrapConversationBackup();
     function onVis() {
       recordVisibilityChange();
     }

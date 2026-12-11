@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -58,6 +58,7 @@ import {
   type ExportJobKind,
 } from '../lib/export-job';
 import ExportProgressBar from '../components/ExportProgressBar';
+import WeeklyConversationBackup from '../components/WeeklyConversationBackup';
 import type { ExportProgress } from '../lib/export-progress';
 import {
   copyRecoverableToDownloads,
@@ -271,18 +272,15 @@ export default function ImportExportPage() {
     useState(false);
   const [backupFolderBusy, setBackupFolderBusy] = useState(false);
 
-  useEffect(() => {
+  const refreshBackupFolder = useCallback(() => {
     if (!backupFolderPickerAvailable) return;
-    let cancelled = false;
     void (async () => {
       const saved = await getBackupFolder();
-      if (cancelled) return;
       if (!saved) {
         setBackupFolder(null);
         return;
       }
       const valid = await getValidBackupFolder();
-      if (cancelled) return;
       if (valid) {
         setBackupFolder(valid);
         setBackupFolderPermissionLost(false);
@@ -291,10 +289,11 @@ export default function ImportExportPage() {
         setBackupFolderPermissionLost(true);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
   }, [backupFolderPickerAvailable]);
+
+  useEffect(() => {
+    refreshBackupFolder();
+  }, [refreshBackupFolder]);
   const [bulkStatus, setBulkStatus] = useState<Status>({ kind: 'idle' });
   const [selectStatus, setSelectStatus] = useState<Status>({ kind: 'idle' });
   const [configStatus, setConfigStatus] = useState<Status>({ kind: 'idle' });
@@ -1436,6 +1435,13 @@ export default function ImportExportPage() {
               </div>
             </section>
           )}
+
+          <WeeklyConversationBackup
+            folderEpoch={
+              backupFolder?.uri ?? (backupFolderPermissionLost ? 'lost' : '')
+            }
+            onAndroidFolderChange={refreshBackupFolder}
+          />
 
           {/* Bulk export conversations */}
           <section className="endpoint-card !mt-0">
