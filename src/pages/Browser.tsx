@@ -74,6 +74,8 @@ export default function BrowserPage() {
           <p className="text-sm text-ink-500 leading-relaxed">
             自己的 WebView 实例，cookie 持久，切后台再回来不重连。
             <br />
+            工具栏上的字是当前模式，点一下切换：手 → 网页 → PC。网页用电脑浏览器的身份，页面仍按手机宽度排，躲开只让下载 App 的站点。PC 把桌面页整页缩小。
+            <br />
             按域名自动注入的 bookmarklet 在「脚本」里配。
           </p>
 

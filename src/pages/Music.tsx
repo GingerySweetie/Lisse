@@ -1163,7 +1163,7 @@ function CookieLoginPanel({
         从内置浏览器同步登录
       </button>
       <p className="mb-3 text-[10px] leading-relaxed text-ink-500/70">
-        先在内置浏览器里 (建议先切桌面模式) 登 music.163.com,
+        先在内置浏览器里 (建议先切「网页」，登录框太宽再试 PC) 登 music.163.com,
         再点上面按钮自动同步. 不用手撸 cookie.
       </p>
       <div className="my-3 flex items-center gap-2 text-[10px] text-ink-500/50">
