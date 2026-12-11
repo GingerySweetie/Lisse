@@ -189,9 +189,60 @@ export type CursorStreamEvent =
   | { type: 'heartbeat' }
   | { type: 'unknown'; event: string; data: unknown };
 
+/**
+ * Dashboard paste often includes quotes, a copied "Bearer " prefix, or
+ * line breaks. Cloud Agents compares the raw secret.
+ */
+export function normalizeCursorApiKey(raw: string): string {
+  let key = raw.trim();
+  if (
+    (key.startsWith('"') && key.endsWith('"')) ||
+    (key.startsWith("'") && key.endsWith("'"))
+  ) {
+    key = key.slice(1, -1).trim();
+  }
+  key = key.replace(/^Bearer\s+/i, '');
+  key = key.replace(/\s+/g, '');
+  return key;
+}
+
+/**
+ * The 2026 API Keys page mints fine-grained keys. Team keys start with
+ * `grok_` and Cloud Agents rejects them unless they are a service-account
+ * key with Run Cloud Agents. Personal keys (Run agents) still authenticate
+ * as user API keys (`cursor_` / `crsr_`).
+ */
+export function explainCursorAuthError(
+  status: number,
+  code: string | undefined,
+  message: string,
+  apiKey: string,
+): string {
+  if (status !== 401 && status !== 403) return message;
+  const blob = `${code ?? ''} ${message}`.toLowerCase();
+  const teamKey = apiKey.startsWith('grok_');
+  const hint =
+    '请到 Dashboard → API Keys 的 User 页新建个人 Key，并勾选 Run agents（一般是 cursor_ 或 crsr_ 开头）。团队施工要用 Service Account，并勾选 Run Cloud Agents；普通 Team Admin Key（grok_）Cloud Agents 不认。';
+
+  if (
+    blob.includes('key_not_supported') ||
+    blob.includes('not supported') ||
+    (teamKey && (status === 403 || blob.includes('service token')))
+  ) {
+    return `这把 Key 是改版后的团队 Key，Cloud Agents 拒绝了它（${message}）。${hint}`;
+  }
+  if (blob.includes('permission')) {
+    return `Key 能登录，但没有跑 Cloud Agent 的权限（${message}）。个人 Key 勾选 Run agents；Service Account 勾选 Run Cloud Agents。`;
+  }
+  if (status === 401 || blob.includes('invalid')) {
+    return `Cursor 拒绝了这把 Key（${message}）。${hint}`;
+  }
+  return message;
+}
+
 function authHeader(apiKey: string): string {
   // Bearer is accepted by Cloud Agents API; avoid btoa for non-latin keys.
-  return `Bearer ${apiKey}`;
+  return `Bearer ${normalizeCursorApiKey(apiKey)}`;
 }
 
 async function cursorFetch(
@@ -215,7 +266,7 @@ async function cursorFetch(
   return res;
 }
 
-async function readError(res: Response): Promise<CursorApiError> {
+async function readError(res: Response, apiKey = ''): Promise<CursorApiError> {
   const body = await res.text().catch(() => '');
   let message = `${res.status} ${res.statusText}`;
   let code: string | undefined;
@@ -237,6 +288,8 @@ async function readError(res: Response): Promise<CursorApiError> {
   }
   if (res.status === 0 || message.toLowerCase().includes('failed to fetch')) {
     message = corsHintMessage();
+  } else {
+    message = explainCursorAuthError(res.status, code, message, normalizeCursorApiKey(apiKey));
   }
   return new CursorApiError(message, res.status, code);
 }
@@ -265,7 +318,7 @@ async function cursorJson<T>(
     }
     throw e;
   }
-  if (!res.ok) throw await readError(res);
+  if (!res.ok) throw await readError(res, apiKey);
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   if (!text) return undefined as T;
@@ -486,7 +539,7 @@ export async function* streamCursorRun(
         'stream_expired',
       );
     }
-    throw await readError(res);
+    throw await readError(res, apiKey);
   }
   if (!res.body) throw new CursorApiError('No stream body', 0);
 
