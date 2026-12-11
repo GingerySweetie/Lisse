@@ -221,6 +221,18 @@ if "kotlin-stdlib" not in src:
         count=1,
     )
 
+# In-app browser desktop client hints (UserAgentMetadata). Capacitor
+# pulls webkit in as a transitive implementation dependency, which the
+# app module cannot compile against. Pin the same version Capacitor 8
+# uses.
+if "androidx.webkit:webkit" not in src:
+    src = re.sub(
+        r"(dependencies\s*\{\s*\n)",
+        "\\1    implementation 'androidx.webkit:webkit:1.14.0'\n",
+        src,
+        count=1,
+    )
+
 open(p, 'w').write(src)
 PY
 fi
