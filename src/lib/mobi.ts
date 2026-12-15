@@ -1,4 +1,5 @@
 import { concatBytes, copyArrayBuffer, inflateZlib, readBlob, readU32, utf8 } from './dict/bytes.ts';
+import { readMobiDictionaryIndex, type IndexHit } from './mobi-index.ts';
 import type { ParsedDict } from './dict/types.ts';
 import { MAX_BOOK_CONTENT_CHARS } from './storage-guards.ts';
 import type { TocEntry } from '../types';
@@ -142,6 +143,10 @@ interface Header {
   dictionary: boolean;
   /** EXTH 121, the KF8 record where the second header starts. */
   boundary?: number;
+  /** MOBI header orthographic index record, when the file is a Kindle dictionary. */
+  orthIndex?: number;
+  /** Inflection index record paired with `orthIndex`. */
+  inflIndex?: number;
 }
 
 async function parseMobipocket(
@@ -154,51 +159,125 @@ async function parseMobipocket(
   if (header.encryption !== 0) {
     throw new Error(`这本 ${label} 有加密，打不开。请先使用没有加密的文件。`);
   }
-  const huff =
-    header.compression === HUFF_MAGIC
-      ? await loadHuff((index) => file.get(index), header.huffIndex, header.huffCount, file.count)
-      : null;
-  let entries = await collectEntries(file, header, huff, label);
-  let used = header;
-  if (entries.length === 0 && header.boundary) {
-    const alt = await tryBoundary(file, header.boundary, header.title, label);
+  const opened = await openAsDictionary(file, header, label, filename, container);
+  if (opened) return opened;
+  if (header.boundary) {
+    const alt = await boundaryHeader(file, header.boundary, header.title, label);
     if (alt) {
-      entries = alt.entries;
-      used = alt.header;
+      const second = await openAsDictionary(file, alt, label, filename, container);
+      if (second) return second;
     }
   }
-  if (entries.length > 0) return finishDict(entries, used, filename, container);
-  if (header.dictionary || used.dictionary) {
-    throw new Error(`这本 ${label} 标记是词典，但正文里没有词条。`);
+  if (header.dictionary) {
+    throw new Error(`这本 ${label} 标记是词典，但正文里没有词条，词典索引也是空的。`);
   }
+  const huff = await loadHuffTable(file, header);
   const raw = await collectBook(file, header, huff, label);
   return finishBook(raw, header, label);
 }
 
-async function tryBoundary(
+async function openAsDictionary(
+  file: PalmFile,
+  header: Header,
+  label: string,
+  filename: string,
+  container: 'mobi' | 'palmdoc',
+): Promise<ParsedMobiDict | null> {
+  if (header.encryption !== 0) return null;
+  const huff = await loadHuffTable(file, header);
+  if (header.orthIndex !== undefined) {
+    const hits = await readMobiDictionaryIndex(
+      (index) => file.get(index),
+      file.count,
+      header.orthIndex,
+      header.inflIndex,
+    );
+    if (hits.length > 0) {
+      const entries = await sliceHits(file, header, huff, label, hits);
+      if (entries.length > 0) {
+        const parsed = finishDict(entries, header, filename, container);
+        parsed.dict.notes = [...(parsed.dict.notes ?? []), '词条来自 Kindle 词典索引。'];
+        return parsed;
+      }
+    }
+  }
+  const entries = await collectEntries(file, header, huff, label);
+  return entries.length > 0 ? finishDict(entries, header, filename, container) : null;
+}
+
+async function loadHuffTable(file: PalmFile, header: Header): Promise<Huffdic | null> {
+  if (header.compression !== HUFF_MAGIC) return null;
+  return loadHuff((index) => file.get(index), header.huffIndex, header.huffCount, file.count);
+}
+
+async function boundaryHeader(
   file: PalmFile,
   boundary: number,
   fallbackTitle: string,
   label: string,
-): Promise<{ header: Header; entries: DictEntry[] } | null> {
+): Promise<Header | null> {
   if (boundary <= 0 || boundary >= file.count) return null;
   const record = await file.get(boundary);
   if (record.length < 16) return null;
   const compression = readU16(record, 0);
   if (compression !== 1 && compression !== 2 && compression !== HUFF_MAGIC) return null;
-  let header: Header;
   try {
-    header = readHeader(record, fallbackTitle, label);
+    const header = readHeader(record, fallbackTitle, label);
+    if (header.encryption !== 0 || header.textStart < boundary) return null;
+    return header;
   } catch {
     return null;
   }
-  if (header.encryption !== 0 || header.textStart < boundary) return null;
-  const huff =
-    header.compression === HUFF_MAGIC
-      ? await loadHuff((index) => file.get(index), header.huffIndex, header.huffCount, file.count)
-      : null;
-  const entries = await collectEntries(file, header, huff, label);
-  return entries.length > 0 ? { header, entries } : null;
+}
+
+async function sliceHits(
+  file: PalmFile,
+  header: Header,
+  huff: Huffdic | null,
+  label: string,
+  hits: IndexHit[],
+): Promise<DictEntry[]> {
+  const spans = hits.filter((hit) => hit.end > hit.start).sort((a, b) => a.start - b.start || a.end - b.end);
+  const { start, end } = textRange(file, header);
+  if (end <= start || spans.length === 0) return [];
+  let buf: Uint8Array = new Uint8Array(0);
+  let bufAt = 0;
+  let spanIndex = 0;
+  const entries: DictEntry[] = [];
+  for (let record = start; record < end && spanIndex < spans.length; record++) {
+    buf = appendBytes(buf, decompressRecord(await file.get(record), header, huff, label));
+    const bufEnd = bufAt + buf.length;
+    while (spanIndex < spans.length && (spans[spanIndex]?.end ?? 0) <= bufEnd) {
+      const span = spans[spanIndex];
+      spanIndex += 1;
+      if (!span) continue;
+      const from = span.start - bufAt;
+      const to = span.end - bufAt;
+      if (from < 0 || to > buf.length) continue;
+      const html = decodeMobiText(buf.subarray(from, to), header.encoding).replace(/\0/g, '').trim();
+      const keys = span.keys.filter((key) => key.length > 0 && key.length <= 200);
+      if (keys.length === 0) continue;
+      entries.push({ keys, html: html || keys[0] || '' });
+      if (entries.length >= MAX_HEADWORDS) return entries;
+    }
+    if (spanIndex < spans.length) {
+      const keep = Math.max(0, (spans[spanIndex]?.start ?? bufEnd) - bufAt);
+      if (keep > 0 && keep <= buf.length) {
+        buf = buf.subarray(keep);
+        bufAt += keep;
+      }
+    }
+  }
+  return entries;
+}
+
+function appendBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
+  if (left.length === 0) return right;
+  if (right.length === 0) return left;
+  const out = new Uint8Array(left.length + right.length);
+  out.set(left, 0);
+  out.set(right, left.length);
+  return out;
 }
 
 function textRange(file: PalmFile, header: Header): { start: number; end: number } {
@@ -388,6 +467,10 @@ function readHeader(record: Uint8Array, fallbackTitle: string, label: string): H
   const title = (updated && !/^\d+$/.test(updated) ? updated : fullName) || fallbackTitle;
   const cde = exthText(exth, 501, encoding);
   const boundary = exthNumber(exth, 121);
+  const orthRaw =
+    mobi && headerLength >= 28 && record.length >= mobiAt + 28 ? readU32(record, mobiAt + 24) : 0xffffffff;
+  const inflRaw =
+    mobi && headerLength >= 32 && record.length >= mobiAt + 32 ? readU32(record, mobiAt + 28) : 0xffffffff;
   return {
     compression,
     encryption: record.length >= 14 ? readU16(record, 12) : 0,
@@ -402,6 +485,8 @@ function readHeader(record: Uint8Array, fallbackTitle: string, label: string): H
     description: exthText(exth, 103, encoding),
     dictionary: /^dict/i.test(cde),
     boundary,
+    orthIndex: orthRaw !== 0xffffffff ? orthRaw : undefined,
+    inflIndex: inflRaw !== 0xffffffff ? inflRaw : undefined,
   };
 }
 
@@ -504,6 +589,9 @@ function orthKeys(inner: string): string[] {
     seen.add(cleaned);
     keys.push(cleaned);
   };
+  const selfRe = /<idx:orth\b([^>]*?)\/>/gi;
+  let self: RegExpExecArray | null;
+  while ((self = selfRe.exec(inner))) push(attr(self[1] ?? '', 'value'));
   const orthRe = /<idx:orth\b([^>]*)>([\s\S]*?)<\/idx:orth>/gi;
   let orth: RegExpExecArray | null;
   while ((orth = orthRe.exec(inner))) {

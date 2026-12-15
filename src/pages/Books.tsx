@@ -200,8 +200,14 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   async function handleFiles(files: File[]) {
     setParseError('');
     if (files.length === 0) return;
-    const palm = files.filter(isPalmFile);
-    const rest = files.filter((file) => !isPalmFile(file));
+    const palm: File[] = [];
+    const rest: File[] = [];
+    for (const file of files) {
+      if (isPalmFile(file)) palm.push(file);
+      else if (isDictionaryAnchor(file)) rest.push(file);
+      else if (await sniffPalm(file)) palm.push(file);
+      else rest.push(file);
+    }
     if (rest.some(isDictionaryAnchor) || palm.length > 0) {
       setParsing(true);
       try {
@@ -522,6 +528,21 @@ function uploadName(file: File): string {
 
 function isPalmFile(file: File): boolean {
   return /\.(mobi|prc|pdb|azw3?)$/i.test(uploadName(file));
+}
+
+async function sniffPalm(file: File): Promise<boolean> {
+  if (file.size < 78) return false;
+  try {
+    const head = new Uint8Array(await file.slice(0, 78).arrayBuffer());
+    const type = String.fromCharCode(head[60] ?? 0, head[61] ?? 0, head[62] ?? 0, head[63] ?? 0);
+    const creator = String.fromCharCode(head[64] ?? 0, head[65] ?? 0, head[66] ?? 0, head[67] ?? 0);
+    if (creator === 'MOBI') return true;
+    if (type === 'PNRd' && creator === 'PPrs') return true;
+    if (type === 'TEXt' && creator === 'REAd') return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function isDictionaryAnchor(file: File): boolean {
