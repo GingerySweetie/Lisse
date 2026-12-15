@@ -1,8 +1,9 @@
-export type DictSource = 'mdx' | 'stardict' | 'mobi';
+export type DictSource = 'mdx' | 'stardict' | 'mobi' | 'prc';
 
 export function dictSourceLabel(source: DictSource | undefined): string {
   if (source === 'stardict') return 'StarDict';
   if (source === 'mobi') return 'MOBI';
+  if (source === 'prc') return 'PRC';
   return 'MDX';
 }
 export type DictTextFormat = 'html' | 'text';

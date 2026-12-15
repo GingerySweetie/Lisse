@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseMobi } from '../src/lib/mobi.ts';
+import { parseMobi, parseMobiBlob } from '../src/lib/mobi.ts';
 import { openParsed, readEntries } from '../src/lib/dict/record.ts';
 
 function u16(value) {
@@ -84,7 +84,7 @@ function mobiRecord(opts) {
   mobi.set(u32(opts.huffIndex ?? 0xffffffff), 96);
   mobi.set(u32(opts.huffCount ?? 0), 100);
   mobi.set(u32(0x40), 112);
-  mobi.set(u16(1), 176);
+  mobi.set(u16(opts.textStart ?? 1), 176);
   mobi.set(u32(opts.extraFlags ?? 0), 224);
   const tail = exth(opts.exth ?? []);
   const title = textBytes(opts.title ?? '');
@@ -102,7 +102,7 @@ function palmdocEncode(bytes) {
   return Uint8Array.from(out);
 }
 
-test('an uncompressed mobi book keeps the title, author, and a chapter', () => {
+test('an uncompressed mobi book keeps the title, author, and a chapter', async () => {
   const html = utf8('<html><body><h1>春</h1><p>夜来了。</p></body></html>');
   const file = pdb('short', 'BOOK', 'MOBI', [
     mobiRecord({
@@ -117,7 +117,7 @@ test('an uncompressed mobi book keeps the title, author, and a chapter', () => {
     }),
     html,
   ]);
-  const parsed = parseMobi(file, 'spring.mobi');
+  const parsed = await parseMobi(file, 'spring.mobi');
   assert.equal(parsed.kind, 'book');
   if (parsed.kind !== 'book') return;
   assert.equal(parsed.title, '春之章');
@@ -127,7 +127,7 @@ test('an uncompressed mobi book keeps the title, author, and a chapter', () => {
   assert.equal(parsed.toc[0]?.title, '春');
 });
 
-test('PalmDOC compression and a trailing entry still roundtrip', () => {
+test('PalmDOC compression and a trailing entry still roundtrip', async () => {
   const html = utf8('<p>Hello</p>');
   const compressed = palmdocEncode(html);
   const withTrailer = bytesOf([compressed, [0x80, 0x02]]);
@@ -141,25 +141,25 @@ test('PalmDOC compression and a trailing entry still roundtrip', () => {
     }),
     withTrailer,
   ]);
-  const parsed = parseMobi(file, 'hello.mobi');
+  const parsed = await parseMobi(file, 'hello.mobi');
   assert.equal(parsed.kind, 'book');
   if (parsed.kind !== 'book') return;
   assert.match(parsed.content, /Hello/);
   assert.equal(parsed.content.includes('X'), false);
 });
 
-test('a prc without a MOBI header is still a book', () => {
+test('a prc without a MOBI header is still a book', async () => {
   const text = utf8('平原上的风');
   const header = bytesOf([u16(1), [0, 0], u32(text.length), u16(1), u16(4096), u32(0)]);
   const file = pdb('平原', 'TEXt', 'REAd', [header, text]);
-  const parsed = parseMobi(file, 'plain.prc');
+  const parsed = await parseMobi(file, 'plain.prc');
   assert.equal(parsed.kind, 'book');
   if (parsed.kind !== 'book') return;
   assert.equal(parsed.title, '平原');
   assert.match(parsed.content, /平原上的风/);
 });
 
-test('cp1252 text decodes a latin1 character', () => {
+test('cp1252 text decodes a latin1 character', async () => {
   const text = Uint8Array.from([0x63, 0x61, 0x66, 0xe9]);
   const file = pdb('Cafe', 'BOOK', 'MOBI', [
     mobiRecord({
@@ -171,13 +171,13 @@ test('cp1252 text decodes a latin1 character', () => {
     }),
     text,
   ]);
-  const parsed = parseMobi(file, 'cafe.mobi');
+  const parsed = await parseMobi(file, 'cafe.mobi');
   assert.equal(parsed.kind, 'book');
   if (parsed.kind !== 'book') return;
   assert.match(parsed.content, /café/);
 });
 
-test('encrypted mobi is refused', () => {
+test('encrypted mobi is refused', async () => {
   const text = utf8('secret');
   const file = pdb('Secret', 'BOOK', 'MOBI', [
     mobiRecord({
@@ -189,7 +189,7 @@ test('encrypted mobi is refused', () => {
     }),
     text,
   ]);
-  assert.throws(() => parseMobi(file, 'secret.mobi'), /加密/);
+  await assert.rejects(() => parseMobi(file, 'secret.mobi'), /加密/);
 });
 
 test('idx entries become a dictionary, including an inflected form', async () => {
@@ -210,11 +210,12 @@ test('idx entries become a dictionary, including an inflected form', async () =>
     }),
     html,
   ]);
-  const parsed = parseMobi(file, 'dict.prc');
+  const parsed = await parseMobi(file, 'dict.prc');
   assert.equal(parsed.kind, 'dict');
   if (parsed.kind !== 'dict') return;
   assert.deepEqual(parsed.dict.keys, ['sync', 'synced', 'system']);
   assert.equal(parsed.dict.source, 'mobi');
+  assert.match((parsed.dict.notes ?? []).join(''), /MOBI/);
   const opened = openParsed(parsed.dict);
   const sync = await readEntries(opened, 0, 1);
   assert.match(sync[0]?.body ?? '', /使同步/);
@@ -223,7 +224,7 @@ test('idx entries become a dictionary, including an inflected form', async () =>
   assert.match(system[0]?.body ?? '', /系统/);
 });
 
-test('huff/cdic expands one byte per symbol', () => {
+test('huff/cdic expands one byte per symbol', async () => {
   const phrases = 256;
   const offsets = [];
   const bodies = [];
@@ -256,7 +257,7 @@ test('huff/cdic expands one byte per symbol', () => {
     huff,
     cdic,
   ]);
-  const parsed = parseMobi(file, 'hi.mobi');
+  const parsed = await parseMobi(file, 'hi.mobi');
   assert.equal(parsed.kind, 'book');
   if (parsed.kind !== 'book') return;
   assert.equal(parsed.content, 'Hi');
@@ -265,3 +266,141 @@ test('huff/cdic expands one byte per symbol', () => {
 function utf8(text) {
   return new TextEncoder().encode(text);
 }
+
+function ereaderHeader(compression, nonTextStart) {
+  const header = new Uint8Array(132);
+  header[0] = (compression >> 8) & 0xff;
+  header[1] = compression & 0xff;
+  header[6] = 0x62;
+  header[7] = 0x40;
+  header[12] = (nonTextStart >> 8) & 0xff;
+  header[13] = nonTextStart & 0xff;
+  header[34] = (2560 >> 8) & 0xff;
+  header[35] = 2560 & 0xff;
+  return header;
+}
+
+async function zlibWrap(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+test('an idx tag split across records is still a dictionary', async () => {
+  const left = utf8('<idx:ent');
+  const right = utf8('ry><idx:orth value="sync">sync</idx:orth><p>使同步</p></idx:entry>');
+  const file = pdb('Split', 'BOOK', 'MOBI', [
+    mobiRecord({
+      compression: 1,
+      textLength: left.length + right.length,
+      textCount: 2,
+      title: '切开',
+    }),
+    left,
+    right,
+  ]);
+  const parsed = await parseMobi(file, 'split.mobi');
+  assert.equal(parsed.kind, 'dict');
+  if (parsed.kind !== 'dict') return;
+  assert.equal(parsed.dict.source, 'mobi');
+  assert.deepEqual(parsed.dict.keys, ['sync']);
+});
+
+test('a kf8 boundary prefers the half that has idx entries', async () => {
+  const preview = utf8('<p>预览</p>');
+  const html = utf8('<idx:entry><idx:orth value="sync">sync</idx:orth><p>使同步</p></idx:entry>');
+  const file = pdb('Hybrid', 'BOOK', 'MOBI', [
+    mobiRecord({
+      compression: 1,
+      textLength: preview.length,
+      textCount: 1,
+      title: '预览',
+      exth: [[121, Uint8Array.from(u32(2))]],
+    }),
+    preview,
+    mobiRecord({
+      compression: 1,
+      textLength: html.length,
+      textCount: 1,
+      textStart: 3,
+      title: '牛津',
+      exth: [[501, 'DICT']],
+    }),
+    html,
+  ]);
+  const parsed = await parseMobi(file, 'hybrid.mobi');
+  assert.equal(parsed.kind, 'dict');
+  if (parsed.kind !== 'dict') return;
+  assert.equal(parsed.dict.title, '牛津');
+  assert.equal(parsed.dict.source, 'mobi');
+  assert.deepEqual(parsed.dict.keys, ['sync']);
+});
+
+test('an ereader prc dictionary stays a prc', async () => {
+  const text = utf8('\\TITLE="口袋"\\AUTHOR="理理"\\Iaardvark\\I a mammal\\p\\Isync\\I 使同步');
+  const file = pdb('口袋', 'PNRd', 'PPrs', [ereaderHeader(2, 2), palmdocEncode(text)]);
+  const parsed = await parseMobi(file, 'pocket.prc');
+  assert.equal(parsed.kind, 'dict');
+  if (parsed.kind !== 'dict') return;
+  assert.equal(parsed.dict.source, 'prc');
+  assert.equal(parsed.dict.title, '口袋');
+  assert.deepEqual(parsed.dict.keys, ['aardvark', 'sync']);
+  const opened = openParsed(parsed.dict);
+  const sync = await readEntries(opened, 1, 1);
+  assert.match(sync[0]?.body ?? '', /使同步/);
+  assert.equal(sync[0]?.kind, 'html');
+});
+
+test('an ereader prc with zlib compression opens', async () => {
+  const text = utf8('\\Ialpha\\I first\\Ibeta\\I second');
+  const file = pdb('Z', 'PNRd', 'PPrs', [ereaderHeader(10, 2), await zlibWrap(text)]);
+  const parsed = await parseMobi(file, 'z.prc');
+  assert.equal(parsed.kind, 'dict');
+  if (parsed.kind !== 'dict') return;
+  assert.equal(parsed.dict.source, 'prc');
+  assert.deepEqual(parsed.dict.keys, ['alpha', 'beta']);
+});
+
+test('an encrypted ereader prc is refused', async () => {
+  const file = pdb('Drm', 'PNRd', 'PPrs', [ereaderHeader(260, 2), utf8('x')]);
+  await assert.rejects(() => parseMobi(file, 'drm.prc'), /加密/);
+});
+
+test('a truncated file is named from its extension', async () => {
+  await assert.rejects(() => parseMobi(Uint8Array.of(1, 2, 3), 'oxford.mobi'), /MOBI/);
+  await assert.rejects(() => parseMobi(Uint8Array.of(1, 2, 3), 'real.prc'), /PRC/);
+});
+
+test('a mobi with an unknown compression is described as mobi', async () => {
+  const file = pdb('Bad', 'BOOK', 'MOBI', [
+    mobiRecord({ compression: 99, textLength: 1, textCount: 1, title: '坏' }),
+    utf8('x'),
+  ]);
+  await assert.rejects(() => parseMobi(file, 'bad.mobi'), (error) => {
+    assert.match(error.message, /MOBI/);
+    assert.equal(error.message.includes('PRC'), false);
+    return true;
+  });
+});
+
+test('a palm file of another type names that type', async () => {
+  const file = pdb('X', 'DATA', 'abcd', [new Uint8Array(16)]);
+  await assert.rejects(() => parseMobi(file, 'x.prc'), /DATA/);
+});
+
+test('parseMobiBlob reads the same dictionary', async () => {
+  const html = utf8('<idx:entry><idx:orth value="sync">sync</idx:orth><p>使同步</p></idx:entry>');
+  const file = pdb('Blob', 'BOOK', 'MOBI', [
+    mobiRecord({
+      compression: 1,
+      textLength: html.length,
+      textCount: 1,
+      title: '切片',
+    }),
+    html,
+  ]);
+  const parsed = await parseMobiBlob(new Blob([file]), 'blob.azw3');
+  assert.equal(parsed.kind, 'dict');
+  if (parsed.kind !== 'dict') return;
+  assert.equal(parsed.dict.source, 'mobi');
+  assert.deepEqual(parsed.dict.keys, ['sync']);
+});
