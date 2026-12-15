@@ -27,11 +27,14 @@ export type PalmFailureStage = 'container' | 'decompress' | 'index' | 'entries';
 
 export class PalmParseError extends Error {
   readonly stage: PalmFailureStage;
+  /** Set once the container is known, including when a later stage fails. */
+  readonly format?: PalmDetectedFormat;
 
-  constructor(stage: PalmFailureStage, message: string) {
+  constructor(stage: PalmFailureStage, message: string, format?: PalmDetectedFormat) {
     super(message);
     this.name = 'PalmParseError';
     this.stage = stage;
+    this.format = format;
   }
 }
 
@@ -100,10 +103,17 @@ export async function parseMobiBlob(
   }
 }
 
-function asPalmError(error: unknown, stage: PalmFailureStage): PalmParseError {
-  if (error instanceof PalmParseError) return error;
+function asPalmError(
+  error: unknown,
+  stage: PalmFailureStage,
+  format?: PalmDetectedFormat,
+): PalmParseError {
+  if (error instanceof PalmParseError) {
+    if (format && !error.format) return new PalmParseError(error.stage, error.message, format);
+    return error;
+  }
   const message = error instanceof Error ? error.message : String(error);
-  return new PalmParseError(stage, message);
+  return new PalmParseError(stage, message, format);
 }
 
 interface PalmFile {
@@ -146,7 +156,7 @@ async function parsePalm(
   onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
   const head = await file.get(0);
-  const container = detectContainer(file.type, file.creator, head);
+  const container = detectContainer(file.type, file.creator, head, file.count);
   if (container === 'unknown') {
     throw new PalmParseError(
       'container',
@@ -155,11 +165,20 @@ async function parsePalm(
   }
   const format = containerName(container);
   await tick(onProgress, '正在读取', 0, 1, format);
-  if (container === 'ereader') return parseEreader(file, filename, onProgress, format);
-  return parseMobipocket(file, filename, container, onProgress, format);
+  try {
+    if (container === 'ereader') return await parseEreader(file, filename, onProgress, format);
+    return await parseMobipocket(file, filename, container, onProgress, format);
+  } catch (error) {
+    throw asPalmError(error, 'decompress', format);
+  }
 }
 
-function detectContainer(type: string, creator: string, record0: Uint8Array): Container | 'unknown' {
+function detectContainer(
+  type: string,
+  creator: string,
+  record0: Uint8Array,
+  recordCount: number,
+): Container | 'unknown' {
   const code = type.toUpperCase();
   const kind = creator.toUpperCase();
   const mobiMagic = findMobi(record0) >= 0;
@@ -167,11 +186,18 @@ function detectContainer(type: string, creator: string, record0: Uint8Array): Co
   if (ereader && !mobiMagic) return 'ereader';
   if (kind === 'MOBI' || mobiMagic) return 'mobi';
   if (kind === 'READ' || code === 'TEXT') return 'palmdoc';
-  if (record0.length >= 2) {
-    const compression = readU16(record0, 0);
-    if ((compression === 1 || compression === 2) && !mobiMagic) return 'palmdoc';
-  }
+  if (!mobiMagic && palmDocHeaderFits(record0, recordCount)) return 'palmdoc';
   return 'unknown';
+}
+
+/** PalmDOC fallback: a full 16-byte header whose text records fit in this PDB. */
+function palmDocHeaderFits(record0: Uint8Array, recordCount: number): boolean {
+  if (record0.length < 16 || recordCount < 2) return false;
+  const compression = readU16(record0, 0);
+  if (compression !== 1 && compression !== 2) return false;
+  const textCount = readU16(record0, 8);
+  // Record 0 is the header. Text records occupy indexes 1..textCount.
+  return textCount >= 1 && textCount < recordCount;
 }
 
 function containerName(container: Container): PalmDetectedFormat {

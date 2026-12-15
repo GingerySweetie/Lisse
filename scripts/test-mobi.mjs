@@ -402,6 +402,7 @@ test('a mobi header with an unknown compression fails while decompressing', asyn
   ]);
   await assert.rejects(() => parseMobiBlob(new Blob([file]), 'bad.prc'), (error) => {
     assert.equal(error.stage, 'decompress');
+    assert.equal(error.format, 'Mobipocket');
     assert.match(error.message, /压缩/);
     return true;
   });
@@ -602,6 +603,26 @@ test('a palmdoc book keeps its text under either extension', async () => {
   assert.equal(asMobi.detected, 'PalmDOC');
   assert.match(asPrc.content, /平原上的风/);
   assert.equal(asPrc.content, asMobi.content);
+});
+
+test('an unknown palm type with compression byte 1 and a broken header is not palmdoc', async () => {
+  const header = new Uint8Array(16);
+  header[1] = 1;
+  header[8] = 0;
+  header[9] = 40;
+  const bytes = pdb('X', 'DATA', 'zzzz', [header, utf8('不是正文')]);
+  await assert.rejects(() => parseMobiBlob(new Blob([bytes]), 'odd.pdb'), (error) => {
+    assert.equal(error.stage, 'container');
+    assert.equal(error.format, undefined);
+    assert.match(error.message, /DATA/);
+    return true;
+  });
+  const short = pdb('Y', 'DATA', 'zzzz', [Uint8Array.of(0x00, 0x01, 0x00, 0x00)]);
+  await assert.rejects(() => parseMobiBlob(new Blob([short]), 'short.pdb'), (error) => {
+    assert.equal(error.stage, 'container');
+    assert.equal(error.format, undefined);
+    return true;
+  });
 });
 
 test('type BOOK without a MOBI header is PalmDOC even when the name says mobi', async () => {

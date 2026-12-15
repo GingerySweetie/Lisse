@@ -195,7 +195,9 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     phase: string;
     pct: number;
   } | null>(null);
-  const [importFacts, setImportFacts] = useState<{ name: string; format: string }[]>([]);
+  const [importFacts, setImportFacts] = useState<
+    { name: string; format: string; stage: string; message: string }[]
+  >([]);
   const [parseError, setParseError] = useState<string>('');
   const [dicts, setDicts] = useState<ParsedDict[]>([]);
   const [importedToc, setImportedToc] = useState<
@@ -257,7 +259,10 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   pct,
                 });
               });
-              setImportFacts((current) => [...current, { name: shown, format: result.detected }]);
+              setImportFacts((current) => [
+                ...current,
+                { name: shown, format: result.detected, stage: '', message: '' },
+              ]);
               if (result.kind === 'dict') {
                 parsed.push(result.dict);
                 if (!author && result.author) setAuthor(result.author);
@@ -267,9 +272,13 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                 notes.push(`「${shown}」是正文，请单独再选一次。`);
               }
             } catch (e) {
-              const stage = e instanceof PalmParseError ? `${palmFailureStageLabel(e.stage)}失败：` : '';
+              const stage = e instanceof PalmParseError ? palmFailureStageLabel(e.stage) : '';
+              const format = e instanceof PalmParseError ? (e.format ?? '') : '';
               const message = e instanceof Error ? e.message : String(e);
-              notes.push(`「${shown}」${stage}${message}`);
+              setImportFacts((current) => [...current, { name: shown, format, stage, message }]);
+              const formatText = format ? `识别为 ${format}，` : '';
+              const stageText = stage ? `${stage}失败：` : '';
+              notes.push(`「${shown}」${formatText}${stageText}${message}`);
             }
           }
         }
@@ -524,7 +533,9 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   {importFacts.map((fact, index) => (
                     <div key={`${fact.name}-${index}`} className="mb-1">
                       <p>原文件：{fact.name}</p>
-                      <p>识别为：{fact.format}</p>
+                      <p>识别为：{fact.format || '尚未识别'}</p>
+                      {fact.stage && <p className="text-rose-500">失败阶段：{fact.stage}</p>}
+                      {fact.message && <p className="text-rose-500">{fact.message}</p>}
                     </div>
                   ))}
                 </div>
