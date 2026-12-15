@@ -16,6 +16,22 @@ export interface RecordBlock {
   decompStart: number;
 }
 
+export interface DictResources {
+  encoding: string;
+  keys: string[];
+  offsets: Uint32Array;
+  sizes: Uint32Array;
+  blocks: RecordBlock[];
+  /** MDD payload. Record offsets use the same compressed-block layout as MDX. */
+  body: Blob;
+}
+
+export interface DictzipIndex {
+  chunkLength: number;
+  dataOffset: number;
+  chunkSizes: Uint16Array;
+}
+
 export interface ParsedDict {
   source: DictSource;
   title: string;
@@ -31,9 +47,18 @@ export interface ParsedDict {
   blocks: RecordBlock[];
   /**
    * Bytes definitions are sliced from.
-   * MDX: the original file. StarDict: the decompressed `.dict` payload.
+   * MDX: the original file. StarDict: `.dict`, or a dictzip `.dict.dz` when
+   * `dictzip` is set.
    */
-  body: Uint8Array;
+  body: Blob;
+  /** Set when `body` is dictzip and offsets are into the uncompressed stream. */
+  dictzip?: DictzipIndex;
+  /** Sibling `.mdd`, keyed by the file names definitions refer to. */
+  resources?: DictResources;
+  /** Sibling `.css`, already stripped of imports and script urls. */
+  stylesheet?: string;
+  /** Import warnings that should stay visible, such as a resource file skipped. */
+  notes?: string[];
 }
 
 export interface ThicknessBand {

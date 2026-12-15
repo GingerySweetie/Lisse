@@ -528,6 +528,17 @@ export interface DictionaryAsset {
   }[];
   body: Blob;
   entryCount: number;
+  /** Dictzip random-access index, when `body` is a `.dict.dz` rather than plain text. */
+  dictzipChunkLength?: number;
+  dictzipDataOffset?: number;
+  dictzipChunkSizes?: ArrayBuffer;
+  resourceEncoding?: string;
+  resourceKeys?: ArrayBuffer;
+  resourceOffsets?: ArrayBuffer;
+  resourceSizes?: ArrayBuffer;
+  resourceBlocks?: DictionaryAsset['blocks'];
+  resourceBody?: Blob;
+  stylesheet?: string;
 }
 
 export interface TocEntry {

@@ -1,8 +1,8 @@
 const ALLOWED = new Set([
-  'a', 'abbr', 'b', 'big', 'blockquote', 'br', 'caption', 'center', 'code',
+  'a', 'abbr', 'audio', 'b', 'big', 'blockquote', 'br', 'caption', 'center', 'code',
   'col', 'colgroup', 'dd', 'div', 'dl', 'dt', 'em', 'font', 'h1', 'h2', 'h3',
   'h4', 'h5', 'h6', 'hr', 'i', 'img', 'li', 'ol', 'p', 'pre', 'rp', 'rt',
-  'ruby', 's', 'small', 'span', 'strong', 'sub', 'sup', 'table', 'tbody',
+  'ruby', 's', 'small', 'source', 'span', 'strong', 'sub', 'sup', 'table', 'tbody',
   'td', 'th', 'thead', 'tr', 'u', 'ul', 'wbr',
 ]);
 
@@ -35,6 +35,7 @@ function rewriteAnchor(el: Element) {
     el.setAttribute('target', '_blank');
     return;
   }
+  if (/^blob:/i.test(href)) return;
   el.removeAttribute('href');
 }
 
@@ -59,9 +60,17 @@ function scrub(el: Element) {
       }
     }
     if (tag === 'a') rewriteAnchor(child);
-    if (tag === 'img') {
+    if (tag === 'img' || tag === 'audio' || tag === 'source') {
       const src = child.getAttribute('src') ?? '';
-      if (!/^https?:/i.test(src) && !src.startsWith('data:image/')) child.remove();
+      const ok =
+        /^https?:/i.test(src) ||
+        src.startsWith('blob:') ||
+        src.startsWith('data:image/') ||
+        (tag !== 'img' && src.startsWith('data:audio/'));
+      if (!ok) {
+        if (tag === 'img') child.remove();
+        else child.removeAttribute('src');
+      }
     }
   }
 }

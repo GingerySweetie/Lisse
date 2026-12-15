@@ -9,7 +9,8 @@ import {
   suggest,
 } from '../lib/dict/bands';
 import { sanitizeDefinitionHtml } from '../lib/dict/html';
-import { readEntries, type OpenDictionary } from '../lib/dict/record';
+import { embedLocalMedia, localMediaRefs } from '../lib/dict/media';
+import { loadResource, readEntries, type OpenDictionary } from '../lib/dict/record';
 import { openDictionary } from '../lib/dict/store';
 import { updateReadingPosition } from '../lib/books';
 import { dictSourceLabel, type DictEntryView, type ThicknessBand } from '../lib/dict/types';
@@ -27,6 +28,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
   const [rows, setRows] = useState<DictEntryView[]>([]);
   const [rowsAt, setRowsAt] = useState<number | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const mediaUrls = useRef<string[]>([]);
 
   useEffect(() => {
     let cancel = false;
@@ -56,19 +58,48 @@ export default function DictionaryReader({ book }: { book: Book }) {
     let cancel = false;
     const start = cursor;
     const count = mode === 'entry' ? 1 : DICT_PAGE_SIZE;
+    const urls: string[] = [];
     void readEntries(session, start, count)
+      .then(async (next) => {
+        if (!session.resources) return next;
+        const enriched: DictEntryView[] = [];
+        for (const entry of next) {
+          if (entry.kind !== 'html' || localMediaRefs(entry.body).length === 0) {
+            enriched.push(entry);
+            continue;
+          }
+          const embedded = await embedLocalMedia(entry.body, (ref) => loadResource(session, ref));
+          urls.push(...embedded.urls);
+          enriched.push({ ...entry, body: embedded.html });
+        }
+        return enriched;
+      })
       .then((next) => {
-        if (cancel) return;
+        if (cancel) {
+          for (const url of urls) URL.revokeObjectURL(url);
+          return;
+        }
+        for (const url of mediaUrls.current) URL.revokeObjectURL(url);
+        mediaUrls.current = urls.slice();
         setRows(next);
         setRowsAt(start);
       })
       .catch((err: unknown) => {
+        for (const url of urls) URL.revokeObjectURL(url);
         if (!cancel) setError(err instanceof Error ? err.message : String(err));
       });
     return () => {
       cancel = true;
     };
   }, [session, cursor, mode]);
+
+  useEffect(() => {
+    const urls = mediaUrls;
+    return () => {
+      for (const url of urls.current) URL.revokeObjectURL(url);
+      urls.current = [];
+    };
+  }, []);
 
   useEffect(() => {
     scrollerRef.current?.scrollTo({ top: 0 });
@@ -278,6 +309,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
           {!error && session && rows.length === 0 && rowsAt === null && (
             <p className="py-8 text-center text-sm text-ink-500">正在取出释义…</p>
           )}
+          {session?.stylesheet && <style>{session.stylesheet}</style>}
           <ul className="flex flex-col gap-3">
             {rows.map((row) => (
               <li

@@ -17,17 +17,22 @@ function indexOfZero(bytes: Uint8Array, from: number): number {
 }
 
 /**
- * StarDict: `.ifo` + `.idx` + `.dict`.
- * `.idx.gz` and `.dict.dz` are inflated by the caller before this runs.
+ * StarDict: `.idx` plus `.dict` or dictzip `.dict.dz`. `.ifo` fills in the
+ * title and sametypesequence when the folder includes it.
  */
 export function parseStarDict(parts: {
   ifo: string;
   idx: Uint8Array;
-  dict: Uint8Array;
+  body: Blob;
+  dictzip?: ParsedDict['dictzip'];
   fallbackTitle?: string;
 }): ParsedDict {
   const ifo = parseIfo(parts.ifo);
-  if (!ifo.bookname && !parts.ifo.includes("StarDict's dict ifo file")) {
+  if (
+    parts.ifo.trim() &&
+    !ifo.bookname &&
+    !parts.ifo.includes("StarDict's dict ifo file")
+  ) {
     throw new Error('不是有效的 StarDict：.ifo 里没有词典信息');
   }
   const wordcount = Number(ifo.wordcount ?? '0');
@@ -53,7 +58,7 @@ export function parseStarDict(parts: {
     i += numberWidth;
     const size = readU32(parts.idx, i);
     i += 4;
-    if (offset > 0xffffffff) throw new Error('这本词典太大了');
+    if (offset > 0xffffffff) throw new Error('词条偏移超过 4 GB，这本词典太大了');
     keys.push(key);
     offsetList.push(offset);
     sizeList.push(size);
@@ -64,6 +69,11 @@ export function parseStarDict(parts: {
   }
   const offsets = new Uint32Array(offsetList);
   const sizes = new Uint32Array(sizeList);
+  const last = keys.length - 1;
+  const end = (offsets[last] ?? 0) + (sizes[last] ?? 0);
+  if (!parts.dictzip && end > parts.body.size) {
+    throw new Error('词典正文比索引短，可能缺了 .dict，或 .dict.dz 没有解压完整');
+  }
   const sameType = ifo.sametypesequence?.trim() || undefined;
   const description = (ifo.description ?? '').replace(/\\n/g, '\n').replace(/<br\s*\/?>/gi, '\n');
   return {
@@ -77,6 +87,7 @@ export function parseStarDict(parts: {
     offsets,
     sizes,
     blocks: [],
-    body: parts.dict,
+    body: parts.body,
+    dictzip: parts.dictzip,
   };
 }
