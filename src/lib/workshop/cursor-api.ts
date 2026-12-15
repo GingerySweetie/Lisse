@@ -219,10 +219,13 @@ export function explainCursorAuthError(
   apiKey: string,
 ): string {
   if (status !== 401 && status !== 403) return message;
+  if (apiKey.startsWith('xai-')) {
+    return `这是 Grok API Key（xai-），Cloud Agents 不收（${message}）。直接连接即可，炼金工房会用 api.x.ai 改仓库。`;
+  }
   const blob = `${code ?? ''} ${message}`.toLowerCase();
   const teamKey = apiKey.startsWith('grok_');
   const hint =
-    '请到 Dashboard → API Keys 的 User 页新建个人 Key，并勾选 Run agents（一般是 cursor_ 或 crsr_ 开头）。团队施工要用 Service Account，并勾选 Run Cloud Agents；普通 Team Admin Key（grok_）Cloud Agents 不认。';
+    'xai- 开头的 Grok Key 可以直接连接。Cloud Agents 只认 Dashboard 个人 Key（cursor_ / crsr_）。团队 grok_ Key 不认；那种 Key 若要上云，得是勾过 Run agents 的个人 Key 或 Service Account。';
 
   if (
     blob.includes('key_not_supported') ||
