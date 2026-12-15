@@ -290,8 +290,8 @@ export async function readEntries(
   for (let index = from; index < to; index++) {
     const bytes = await sliceRecord(dict, index);
     const decoded =
-      dict.source === 'mobi'
-        ? { kind: 'html' as const, body: decodeText(bytes, 'utf-8') }
+      dict.source === 'mobi' || dict.source === 'prc'
+        ? { kind: dict.textFormat, body: decodeText(bytes, 'utf-8') }
         : dict.source === 'stardict'
           ? decodeStarDict(bytes, dict.sameType)
           : decodeMdx(bytes, dict.encoding, dict.textFormat);

@@ -107,8 +107,8 @@ export default function BooksPage() {
           {books && books.length === 0 && (
             <div className="rounded-2xl border border-dashed border-lavender-300 bg-white/50 p-10 text-center text-sm text-ink-500">
               还没有书喵。<br />
-              点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF · MOBI · PRC，
-              或导入电子词典（MDX、StarDict，也可以直接选整个文件夹）。带词条的 MOBI/PRC 也会当词典打开。也可以先放一本示例书或示例词典。
+              点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF · MOBI · PRC · AZW，
+              或导入电子词典（MDX、StarDict，也可以直接选整个文件夹）。带词条的 MOBI 会当词典打开。PRC 会按 eReader 或 PalmDOC 来认。也可以先放一本示例书或示例词典。
             </div>
           )}
 
@@ -200,15 +200,69 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   async function handleFiles(files: File[]) {
     setParseError('');
     if (files.length === 0) return;
-    if (files.some(isDictionaryAnchor)) {
+    const palm = files.filter(isPalmFile);
+    const rest = files.filter((file) => !isPalmFile(file));
+    if (rest.some(isDictionaryAnchor) || palm.length > 0) {
       setParsing(true);
       try {
-        const { prepareDictionary } = await import('../lib/dict/store');
-        const parsed = await prepareDictionary(files);
+        const parsed: ParsedDict[] = [];
+        const notes: string[] = [];
+        if (rest.some(isDictionaryAnchor)) {
+          try {
+            const { prepareDictionary } = await import('../lib/dict/store');
+            parsed.push(...(await prepareDictionary(rest)));
+          } catch (e) {
+            notes.push(e instanceof Error ? e.message : String(e));
+          }
+        }
+        let book: {
+          title: string;
+          author?: string;
+          content: string;
+          format: 'md';
+          toc: import('../types').TocEntry[];
+        } | null = null;
+        if (palm.length > 0) {
+          const { parseMobiBlob } = await import('../lib/mobi');
+          for (const file of palm) {
+            const name = uploadName(file);
+            try {
+              const result = await parseMobiBlob(file, name);
+              if (result.kind === 'dict') {
+                parsed.push(result.dict);
+                if (!author && result.author) setAuthor(result.author);
+              } else if (!book) {
+                book = result;
+              } else {
+                notes.push(`「${name}」是正文，请单独再选一次。`);
+              }
+            } catch (e) {
+              notes.push(`「${name}」${e instanceof Error ? e.message : String(e)}`);
+            }
+          }
+        }
+        if (parsed.length === 0 && book) {
+          setDicts([]);
+          setContent(book.content);
+          setFormat(book.format);
+          setImportedToc(book.toc);
+          if (!title) setTitle(book.title);
+          if (!author && book.author) setAuthor(book.author);
+          setParseError(notes.join('\n'));
+          return;
+        }
+        if (parsed.length === 0) {
+          setDicts([]);
+          setContent('');
+          setParseError(notes.join('\n') || '这些文件没有打开');
+          return;
+        }
+        if (book) notes.unshift(`「${book.title}」是正文，这次先放入词典；正文请单独再选。`);
         setDicts(parsed);
         setContent('');
         setImportedToc(undefined);
         if (!title && parsed.length === 1) setTitle(parsed[0]?.title ?? '');
+        setParseError(notes.join('\n'));
       } catch (e) {
         setDicts([]);
         setParseError(e instanceof Error ? e.message : String(e));
@@ -220,32 +274,6 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     setDicts([]);
     const file = files[0]!;
     const name = file.name.toLowerCase();
-    if (name.endsWith('.mobi') || name.endsWith('.prc') || name.endsWith('.azw')) {
-      setParsing(true);
-      try {
-        const { parseMobi } = await import('../lib/mobi');
-        const parsed = parseMobi(new Uint8Array(await file.arrayBuffer()), file.name);
-        if (parsed.kind === 'dict') {
-          setDicts([parsed.dict]);
-          setContent('');
-          setImportedToc(undefined);
-          if (!title) setTitle(parsed.dict.title);
-          if (!author && parsed.author) setAuthor(parsed.author);
-        } else {
-          setContent(parsed.content);
-          setFormat(parsed.format);
-          setImportedToc(parsed.toc);
-          if (!title) setTitle(parsed.title);
-          if (!author && parsed.author) setAuthor(parsed.author);
-        }
-      } catch (e) {
-        setDicts([]);
-        setParseError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setParsing(false);
-      }
-      return;
-    }
     // EPUB: parse via jszip + OPF spine → markdown + spine-derived TOC.
     if (name.endsWith('.epub')) {
       setParsing(true);
@@ -379,7 +407,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
             </label>
             <div className="flex flex-col gap-1">
               <span className="text-xs font-medium text-ink-500">
-                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF · MOBI · PRC · 电子词典）
+                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF · MOBI · PRC · AZW · 电子词典）
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-lavender-200 bg-lavender-50 px-3 py-1.5 text-xs text-ink-700 transition hover:bg-lavender-100">
@@ -428,7 +456,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                 )}
                 {dicts.length > 1 && (
                   <span className="text-xs text-ink-500">
-                    文件夹里有 {dicts.length} 本词典，会一起加入书架
+                    这 {dicts.length} 本词典会一起加入书架
                   </span>
                 )}
                 {content && (
@@ -437,7 +465,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   </span>
                 )}
                 {parseError && (
-                  <span className="text-xs text-rose-500">{parseError}</span>
+                  <span className="whitespace-pre-wrap text-xs text-rose-500">{parseError}</span>
                 )}
               </div>
               {dicts.length > 0 ? (
@@ -445,8 +473,8 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   <p>
                     {dicts.length > 1 ? '这些会' : '这本会'}
                     按词典打开：单独查词时给出完整释义，也可以逐页翻。字母条的宽窄是词条数量，点开 S，末段就是 SY 这种第二字母。
-                    {dicts.some((dict) => dict.source === 'mobi')
-                      ? ' 图片不显示。带 Kindle DRM 的文件会拒绝打开。'
+                    {dicts.some((dict) => dict.source === 'mobi' || dict.source === 'prc')
+                      ? ' 图片不显示。加密的文件会拒绝打开。很大的 Kindle 词典按词条读。'
                       : ' 同一个文件夹里的 .mdd、.css、.idx、.dict.dz 会一起读。'}
                   </p>
                   {dicts.flatMap((dict) => dict.notes ?? []).map((note) => (
@@ -486,6 +514,14 @@ function BookEditor({ onClose }: { onClose: () => void }) {
       </div>
     </div>
   );
+}
+
+function uploadName(file: File): string {
+  return file.webkitRelativePath || file.name;
+}
+
+function isPalmFile(file: File): boolean {
+  return /\.(mobi|prc|pdb|azw3?)$/i.test(uploadName(file));
 }
 
 function isDictionaryAnchor(file: File): boolean {

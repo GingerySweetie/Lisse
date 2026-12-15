@@ -1,18 +1,24 @@
-import { concatBytes, copyArrayBuffer, readU32, utf8 } from './dict/bytes.ts';
+import { concatBytes, copyArrayBuffer, inflateZlib, readBlob, readU32, utf8 } from './dict/bytes.ts';
 import type { ParsedDict } from './dict/types.ts';
-import { assertBookContentSize } from './storage-guards.ts';
+import { MAX_BOOK_CONTENT_CHARS } from './storage-guards.ts';
 import type { TocEntry } from '../types';
 
 /**
- * Unencrypted Mobipocket. `.mobi`, `.prc`, and `.azw` are the same Palm
- * database. A file full of `<idx:entry>` headwords opens as a dictionary;
- * anything else becomes a markdown book. DRM is refused.
+ * Unencrypted Palm databases.
+ * Kindle MOBI (creator MOBI, also `.azw` / `.azw3`, and a `.prc` that is
+ * really Mobipocket) streams `<idx:entry>` headwords without building one
+ * giant string. eReader PRC (type PNRd, creator PPrs) and PalmDOC PRC
+ * (type TEXt, creator REAd) stay on their own paths. DRM is refused.
  */
 
-const MAX_RAW_BYTES = 256 * 1024 * 1024;
 const MAX_RECORD_BYTES = 4 * 1024 * 1024;
 const MAX_HEADWORDS = 2_000_000;
+const MAX_EREADER_BYTES = 64 * 1024 * 1024;
 const HUFF_MAGIC = 17480;
+const EREADER_MAGIC = 2560;
+
+type MobiEncoding = 'utf-8' | 'windows-1252' | 'utf-16le' | 'utf-16be';
+type Container = 'mobi' | 'palmdoc' | 'ereader';
 
 export interface ParsedMobiBook {
   kind: 'book';
@@ -29,33 +35,95 @@ export interface ParsedMobiDict {
   dict: ParsedDict;
 }
 
-export function parseMobi(data: Uint8Array, filename = 'book.mobi'): ParsedMobiBook | ParsedMobiDict {
-  const records = readRecords(data);
-  if (records.length === 0) throw new Error('这本 MOBI/PRC 是空的');
-  const header = readHeader(records[0] ?? new Uint8Array(), pdbName(data));
-  if (header.encryption !== 0) {
-    throw new Error('这本有加密（Kindle DRM），打不开。请先使用没有加密的文件。');
-  }
-  const raw = decompressText(records, header);
-  if (raw.length === 0) throw new Error('这本里面没有正文');
-  const encoding = header.encoding;
-  const text = decodeMobiText(raw, encoding);
-  const title = header.title || stem(filename);
-  const entries = text.includes('idx:entry') ? extractEntries(text) : [];
-  if (entries.length > 0) {
-    return { kind: 'dict', author: header.author, dict: packDictionary(entries, title, header.description) };
-  }
-  const content = htmlToMarkdown(text);
-  if (!content.trim()) throw new Error('这本里面没有可阅读的正文');
-  assertBookContentSize(content);
+export async function parseMobi(
+  data: Uint8Array,
+  filename = 'book.mobi',
+): Promise<ParsedMobiBook | ParsedMobiDict> {
+  return parsePalm(await openPalm(async (start, end) => data.subarray(start, end), data.length, filename), filename);
+}
+
+/** Reads the Palm record table, then each record, without copying the whole file first. */
+export async function parseMobiBlob(
+  blob: Blob,
+  filename = 'book.mobi',
+): Promise<ParsedMobiBook | ParsedMobiDict> {
+  return parsePalm(await openPalm((start, end) => readBlob(blob, start, end), blob.size, filename), filename);
+}
+
+interface PalmFile {
+  type: string;
+  creator: string;
+  name: string;
+  count: number;
+  get(index: number): Promise<Uint8Array>;
+}
+
+async function openPalm(
+  read: (start: number, end: number) => Promise<Uint8Array>,
+  size: number,
+  filename: string,
+): Promise<PalmFile> {
+  if (size < 78) throw palmError(filename, '文件头不完整');
+  const countHead = await read(0, 78);
+  const count = readU16(countHead, 76);
+  if (count <= 0 || 78 + count * 8 > size) throw palmError(filename, '记录表不完整');
+  const table = await read(0, 78 + count * 8);
+  const offsets: number[] = [];
+  for (let i = 0; i < count; i++) offsets.push(readU32(table, 78 + i * 8));
   return {
-    kind: 'book',
-    title,
-    author: header.author,
-    content,
-    format: 'md',
-    toc: tocFromMarkdown(content),
+    type: ascii(table, 60, 4),
+    creator: ascii(table, 64, 4),
+    name: pdbName(table),
+    count,
+    async get(index: number) {
+      const start = offsets[index];
+      const end = index + 1 < offsets.length ? (offsets[index + 1] ?? size) : size;
+      if (start === undefined || start > end || end > size) throw palmError(filename, '记录越界了');
+      return read(start, end);
+    },
   };
+}
+
+async function parsePalm(file: PalmFile, filename: string): Promise<ParsedMobiBook | ParsedMobiDict> {
+  let container = containerOf(file.type, file.creator);
+  if (container !== 'mobi') {
+    const head = await file.get(0);
+    if (looksLikeEreader(head)) container = 'ereader';
+  }
+  if (container === 'unknown') {
+    throw new Error(
+      `认不出这个 Palm 文件（类型 ${visible(file.type)}，创建者 ${visible(file.creator)}）。Kindle 词典的创建者是 MOBI，eReader PRC 的类型是 PNRd。`,
+    );
+  }
+  if (container === 'ereader') return parseEreader(file, filename);
+  return parseMobipocket(file, filename, container);
+}
+
+function containerOf(type: string, creator: string): Container | 'unknown' {
+  if (creator === 'PPrs' || type === 'PNRd') return 'ereader';
+  if (creator === 'MOBI') return 'mobi';
+  if (creator === 'REAd' || type === 'TEXt') return 'palmdoc';
+  if (type === 'BOOK') return 'mobi';
+  return 'unknown';
+}
+
+function looksLikeEreader(header: Uint8Array): boolean {
+  if (header.length < 36) return false;
+  const compression = readU16(header, 0);
+  if (readU16(header, 34) !== EREADER_MAGIC) return false;
+  return (
+    compression === 1 ||
+    compression === 2 ||
+    compression === 10 ||
+    compression === 260 ||
+    compression === 272
+  );
+}
+
+function labelOf(container: Container): string {
+  if (container === 'ereader') return 'PRC（eReader）';
+  if (container === 'palmdoc') return 'PRC（PalmDOC）';
+  return 'MOBI';
 }
 
 interface Header {
@@ -63,41 +131,266 @@ interface Header {
   encryption: number;
   textCount: number;
   textStart: number;
-  encoding: 'utf-8' | 'windows-1252';
+  encoding: MobiEncoding;
   extraFlags: number;
   huffIndex: number;
   huffCount: number;
   title: string;
   author?: string;
   description: string;
+  /** EXTH 501 starts with DICT. */
+  dictionary: boolean;
+  /** EXTH 121, the KF8 record where the second header starts. */
+  boundary?: number;
 }
 
-function readHeader(record: Uint8Array, fallbackTitle: string): Header {
-  if (record.length < 16) throw new Error('这本 MOBI/PRC 的文件头不完整');
+async function parseMobipocket(
+  file: PalmFile,
+  filename: string,
+  container: 'mobi' | 'palmdoc',
+): Promise<ParsedMobiBook | ParsedMobiDict> {
+  const label = labelOf(container);
+  const header = readHeader(await file.get(0), file.name || stem(filename), label);
+  if (header.encryption !== 0) {
+    throw new Error(`这本 ${label} 有加密，打不开。请先使用没有加密的文件。`);
+  }
+  const huff =
+    header.compression === HUFF_MAGIC
+      ? await loadHuff((index) => file.get(index), header.huffIndex, header.huffCount, file.count)
+      : null;
+  let entries = await collectEntries(file, header, huff, label);
+  let used = header;
+  if (entries.length === 0 && header.boundary) {
+    const alt = await tryBoundary(file, header.boundary, header.title, label);
+    if (alt) {
+      entries = alt.entries;
+      used = alt.header;
+    }
+  }
+  if (entries.length > 0) return finishDict(entries, used, filename, container);
+  if (header.dictionary || used.dictionary) {
+    throw new Error(`这本 ${label} 标记是词典，但正文里没有词条。`);
+  }
+  const raw = await collectBook(file, header, huff, label);
+  return finishBook(raw, header, label);
+}
+
+async function tryBoundary(
+  file: PalmFile,
+  boundary: number,
+  fallbackTitle: string,
+  label: string,
+): Promise<{ header: Header; entries: DictEntry[] } | null> {
+  if (boundary <= 0 || boundary >= file.count) return null;
+  const record = await file.get(boundary);
+  if (record.length < 16) return null;
+  const compression = readU16(record, 0);
+  if (compression !== 1 && compression !== 2 && compression !== HUFF_MAGIC) return null;
+  let header: Header;
+  try {
+    header = readHeader(record, fallbackTitle, label);
+  } catch {
+    return null;
+  }
+  if (header.encryption !== 0 || header.textStart < boundary) return null;
+  const huff =
+    header.compression === HUFF_MAGIC
+      ? await loadHuff((index) => file.get(index), header.huffIndex, header.huffCount, file.count)
+      : null;
+  const entries = await collectEntries(file, header, huff, label);
+  return entries.length > 0 ? { header, entries } : null;
+}
+
+function textRange(file: PalmFile, header: Header): { start: number; end: number } {
+  const start = header.textStart;
+  let end = Math.min(file.count, start + header.textCount);
+  if (header.boundary && header.boundary > start && header.boundary < end) end = header.boundary;
+  return { start, end };
+}
+
+async function collectEntries(
+  file: PalmFile,
+  header: Header,
+  huff: Huffdic | null,
+  label: string,
+): Promise<DictEntry[]> {
+  const { start, end } = textRange(file, header);
+  if (end <= start) throw new Error(`这本 ${label} 里面没有正文`);
+  const entries: DictEntry[] = [];
+  let pending = '';
+  for (let i = start; i < end && entries.length < MAX_HEADWORDS; i++) {
+    pending += decodeMobiText(decompressRecord(await file.get(i), header, huff, label), header.encoding);
+    pending = pullEntries(pending, entries);
+    if (pending.length > 2_000_000) pending = pending.slice(-64);
+  }
+  pullEntries(pending, entries);
+  return entries;
+}
+
+async function collectBook(
+  file: PalmFile,
+  header: Header,
+  huff: Huffdic | null,
+  label: string,
+): Promise<string> {
+  const { start, end } = textRange(file, header);
+  if (end <= start) throw new Error(`这本 ${label} 里面没有正文`);
+  let raw = '';
+  for (let i = start; i < end; i++) {
+    raw += decodeMobiText(decompressRecord(await file.get(i), header, huff, label), header.encoding);
+    if (raw.length > MAX_BOOK_CONTENT_CHARS * 2) throw bookTooBig(label);
+  }
+  return raw;
+}
+
+function decompressRecord(
+  record: Uint8Array,
+  header: Header,
+  huff: Huffdic | null,
+  label: string,
+): Uint8Array {
+  const body = stripTrailers(record, header.extraFlags);
+  if (header.compression === 1) return body;
+  if (header.compression === 2) return decompressPalmdoc(body);
+  if (header.compression === HUFF_MAGIC && huff) return huff.decompress(body);
+  throw new Error(
+    header.compression === HUFF_MAGIC
+      ? `这本 ${label} 用了 Huff/CDIC 压缩，但找不到码表`
+      : `认不出这本 ${label} 的压缩方式`,
+  );
+}
+
+function finishDict(
+  entries: DictEntry[],
+  header: Header,
+  filename: string,
+  container: Container,
+): ParsedMobiDict {
+  const source = container === 'mobi' ? 'mobi' : 'prc';
+  const notes: string[] = [];
+  const ext = extension(filename);
+  if (container === 'mobi' && (ext === 'prc' || ext === 'pdb')) {
+    notes.push('扩展名是 PRC，内容是 Kindle MOBI，已经按 MOBI 打开。');
+  }
+  if (container !== 'mobi' && (ext === 'mobi' || ext === 'azw' || ext === 'azw3')) {
+    notes.push(`扩展名是 .${ext}，内容是 ${labelOf(container)}，已经按这个格式打开。`);
+  }
+  return {
+    kind: 'dict',
+    author: header.author,
+    dict: packDictionary(entries, header.title, header.description, source, notes),
+  };
+}
+
+function finishBook(raw: string, header: Header, label: string): ParsedMobiBook {
+  const content = htmlToMarkdown(raw);
+  if (!content.trim()) throw new Error(`这本 ${label} 里面没有可阅读的正文`);
+  if (content.length > MAX_BOOK_CONTENT_CHARS) throw bookTooBig(label);
+  return {
+    kind: 'book',
+    title: header.title,
+    author: header.author,
+    content,
+    format: 'md',
+    toc: tocFromMarkdown(content),
+  };
+}
+
+function bookTooBig(label: string): Error {
+  if (label === 'MOBI') {
+    return new Error('这是一本 MOBI 正文，超过 200 万字，书架放不下。如果它其实是词典，正文里没有 idx 词条。');
+  }
+  return new Error(`这是一本 ${label}，正文超过 200 万字，书架放不下。`);
+}
+
+async function parseEreader(file: PalmFile, filename: string): Promise<ParsedMobiBook | ParsedMobiDict> {
+  const header = await file.get(0);
+  if (header.length < 14) throw new Error('这本 PRC（eReader）的文件头不完整');
+  const compression = readU16(header, 0);
+  if (compression === 260 || compression === 272) {
+    throw new Error('这本 PRC（eReader）有加密，打不开。');
+  }
+  if (compression !== 1 && compression !== 2 && compression !== 10) {
+    throw new Error(`这本 PRC（eReader）的压缩方式 ${compression} 还不认识。`);
+  }
+  let nonText = readU16(header, 12);
+  if (nonText <= 1 || nonText > file.count) nonText = file.count;
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (let i = 1; i < nonText; i++) {
+    const record = await file.get(i);
+    let plain: Uint8Array;
+    if (compression === 1) plain = record;
+    else if (compression === 2) plain = decompressPalmdoc(record);
+    else {
+      try {
+        plain = await inflateZlib(record);
+      } catch {
+        throw new Error('这本 PRC（eReader）解压失败');
+      }
+    }
+    total += plain.length;
+    if (total > MAX_EREADER_BYTES) throw new Error('这本 PRC（eReader）解压后超过 64 MB。');
+    parts.push(plain);
+  }
+  const text = decodeEreader(concatBytes(parts));
+  const title = pmlMeta(text, 'TITLE') || file.name || stem(filename);
+  const author = pmlMeta(text, 'AUTHOR') || undefined;
+  const indexed = extractPmlIndex(text);
+  if (indexed.length >= 2) {
+    const notes: string[] = [];
+    const ext = extension(filename);
+    if (ext === 'mobi' || ext === 'azw' || ext === 'azw3') {
+      notes.push(`扩展名是 .${ext}，内容是 eReader PRC，已经按 PRC 打开。`);
+    }
+    return {
+      kind: 'dict',
+      author,
+      dict: packDictionary(indexed, title, '', 'prc', notes),
+    };
+  }
+  const content = pmlToMarkdown(stripPmlMeta(text));
+  if (!content.trim()) throw new Error('这本 PRC（eReader）里面没有可阅读的正文');
+  if (content.length > MAX_BOOK_CONTENT_CHARS) throw bookTooBig('PRC（eReader）');
+  return {
+    kind: 'book',
+    title,
+    author,
+    content,
+    format: 'md',
+    toc: tocFromMarkdown(content),
+  };
+}
+
+function readHeader(record: Uint8Array, fallbackTitle: string, label: string): Header {
+  if (record.length < 16) throw new Error(`这本 ${label} 的文件头不完整`);
   const compression = readU16(record, 0);
   if (compression !== 1 && compression !== 2 && compression !== HUFF_MAGIC) {
-    throw new Error('认不出这本 MOBI/PRC 的压缩方式');
+    throw new Error(`认不出这本 ${label} 的压缩方式`);
   }
   const textCount = readU16(record, 8);
-  const mobi = ascii(record, 16, 4) === 'MOBI';
-  const encodingCode = mobi && record.length >= 32 ? readU32(record, 28) : 65001;
-  const headerLength = mobi && record.length >= 24 ? readU32(record, 20) : 0;
-  const headerEnd = 16 + headerLength;
+  const mobiAt = findMobi(record);
+  const mobi = mobiAt >= 0;
+  const encodingCode = mobi && record.length >= mobiAt + 16 ? readU32(record, mobiAt + 12) : 65001;
+  const headerLength = mobi && record.length >= mobiAt + 8 ? readU32(record, mobiAt + 4) : 0;
+  const headerEnd = mobiAt + headerLength;
   const extraFlags =
-    mobi && headerLength >= 228 && record.length >= 244 ? readU32(record, 240) : 0;
+    mobi && headerLength >= 228 && record.length >= mobiAt + 228 ? readU32(record, mobiAt + 224) : 0;
   const textStart =
-    mobi && headerLength >= 180 && record.length >= 194 ? readU16(record, 192) : 1;
-  const huffIndex = mobi && record.length >= 116 ? readU32(record, 112) : 0;
-  const huffCount = mobi && record.length >= 120 ? readU32(record, 116) : 0;
-  const exthFlag = mobi && record.length >= 132 ? readU32(record, 128) : 0;
+    mobi && headerLength >= 180 && record.length >= mobiAt + 178 ? readU16(record, mobiAt + 176) : 1;
+  const huffIndex = mobi && record.length >= mobiAt + 100 ? readU32(record, mobiAt + 96) : 0;
+  const huffCount = mobi && record.length >= mobiAt + 104 ? readU32(record, mobiAt + 100) : 0;
+  const exthFlag = mobi && record.length >= mobiAt + 116 ? readU32(record, mobiAt + 112) : 0;
   const exth = exthFlag & 0x40 ? readExth(record, headerEnd) : new Map<number, Uint8Array[]>();
-  const encoding = encodingCode === 1252 ? 'windows-1252' : 'utf-8';
-  const fullName = mobi ? readFullName(record, encoding) : '';
+  const encoding = mobiEncoding(encodingCode);
+  const fullName = mobi ? readFullName(record, encoding, mobiAt) : '';
   const updated = exthText(exth, 503, encoding);
   const title = (updated && !/^\d+$/.test(updated) ? updated : fullName) || fallbackTitle;
+  const cde = exthText(exth, 501, encoding);
+  const boundary = exthNumber(exth, 121);
   return {
     compression,
-    encryption: mobi ? readU16(record, 12) : 0,
+    encryption: record.length >= 14 ? readU16(record, 12) : 0,
     textCount,
     textStart: textStart > 0 ? textStart : 1,
     encoding,
@@ -107,37 +400,9 @@ function readHeader(record: Uint8Array, fallbackTitle: string): Header {
     title: title.trim() || fallbackTitle,
     author: exthText(exth, 100, encoding) || undefined,
     description: exthText(exth, 103, encoding),
+    dictionary: /^dict/i.test(cde),
+    boundary,
   };
-}
-
-function decompressText(records: Uint8Array[], header: Header): Uint8Array {
-  const start = header.textStart;
-  const end = Math.min(records.length, start + header.textCount);
-  if (end <= start) throw new Error('这本里面没有正文');
-  let huff: Huffdic | null = null;
-  if (header.compression === HUFF_MAGIC) {
-    huff = loadHuff(records, header.huffIndex, header.huffCount);
-  }
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  for (let i = start; i < end; i++) {
-    const body = stripTrailers(records[i] ?? new Uint8Array(), header.extraFlags);
-    const plain =
-      header.compression === 1
-        ? body
-        : header.compression === 2
-          ? decompressPalmdoc(body)
-          : huff
-            ? huff.decompress(body)
-            : null;
-    if (!plain) throw new Error('这本用了 Huff/CDIC 压缩，但找不到码表');
-    total += plain.length;
-    if (total > MAX_RAW_BYTES) {
-      throw new Error('这本解压后超过 256 MB，打不开。词典请改用 MDX 或 StarDict。');
-    }
-    parts.push(plain);
-  }
-  return concatBytes(parts);
 }
 
 export function decompressPalmdoc(data: Uint8Array): Uint8Array {
@@ -207,25 +472,27 @@ interface DictEntry {
   html: string;
 }
 
-function extractEntries(html: string): DictEntry[] {
-  const entries: DictEntry[] = [];
+/** Pulls complete `<idx:entry>` blocks and returns a short tail that may hold a split tag. */
+function pullEntries(html: string, into: DictEntry[]): string {
   const lower = html.toLowerCase();
   let cursor = 0;
-  while (entries.length < MAX_HEADWORDS) {
+  while (into.length < MAX_HEADWORDS) {
     const at = lower.indexOf('<idx:entry', cursor);
     if (at < 0) break;
     const openEnd = lower.indexOf('>', at);
-    if (openEnd < 0) break;
+    if (openEnd < 0) return html.slice(at);
     const close = lower.indexOf('</idx:entry>', openEnd);
-    if (close < 0) break;
+    if (close < 0) return html.slice(at);
     const inner = html.slice(openEnd + 1, close);
     const keys = orthKeys(inner);
-    if (keys.length > 0) {
-      entries.push({ keys, html: stripIdx(inner) || keys[0] || '' });
-    }
+    if (keys.length > 0) into.push({ keys, html: stripIdx(inner) || keys[0] || '' });
     cursor = close + '</idx:entry>'.length;
   }
-  return entries;
+  if (into.length >= MAX_HEADWORDS) return '';
+  const tailFrom = Math.max(cursor, html.length - 32);
+  const lt = html.lastIndexOf('<');
+  if (lt >= tailFrom) return html.slice(lt);
+  return '';
 }
 
 function orthKeys(inner: string): string[] {
@@ -257,26 +524,35 @@ function stripIdx(html: string): string {
     .trim();
 }
 
-function packDictionary(entries: DictEntry[], title: string, description: string): ParsedDict {
+function packDictionary(
+  entries: DictEntry[],
+  title: string,
+  description: string,
+  source: 'mobi' | 'prc',
+  notes: string[],
+): ParsedDict {
   const keys: string[] = [];
-  const chunks: Uint8Array[] = [];
+  const parts: ArrayBuffer[] = [];
   const offsets: number[] = [];
   const sizes: number[] = [];
   let cursor = 0;
   for (const entry of entries) {
     const bytes = utf8(entry.html);
+    if (cursor > 0xffffffff || bytes.length > 0xffffffff - cursor) {
+      throw new Error('词条偏移超过 4 GB，这本词典太大了');
+    }
     for (const key of entry.keys) {
       if (keys.length >= MAX_HEADWORDS) break;
       keys.push(key);
       offsets.push(cursor);
       sizes.push(bytes.length);
     }
-    chunks.push(bytes);
+    parts.push(copyArrayBuffer(bytes));
     cursor += bytes.length;
     if (keys.length >= MAX_HEADWORDS) break;
   }
   return {
-    source: 'mobi',
+    source,
     title,
     description,
     encoding: 'utf-8',
@@ -285,7 +561,8 @@ function packDictionary(entries: DictEntry[], title: string, description: string
     offsets: Uint32Array.from(offsets),
     sizes: Uint32Array.from(sizes),
     blocks: [],
-    body: new Blob([copyArrayBuffer(concatBytes(chunks))]),
+    body: new Blob(parts),
+    notes: notes.length > 0 ? notes : undefined,
   };
 }
 
@@ -335,13 +612,18 @@ interface Huffdic {
   decompress(record: Uint8Array): Uint8Array;
 }
 
-function loadHuff(records: Uint8Array[], index: number, count: number): Huffdic {
-  if (count < 2 || index <= 0 || index + count > records.length) {
-    throw new Error('这本用了 Huff/CDIC 压缩，但码表不完整');
+async function loadHuff(
+  get: (index: number) => Promise<Uint8Array>,
+  index: number,
+  count: number,
+  recordCount: number,
+): Promise<Huffdic> {
+  if (count < 2 || index <= 0 || index + count > recordCount) {
+    throw new Error('这本 MOBI 用了 Huff/CDIC 压缩，但码表不完整');
   }
-  const huff = records[index] ?? new Uint8Array();
+  const huff = await get(index);
   if (ascii(huff, 0, 4) !== 'HUFF' || huff.length < 24) {
-    throw new Error('这本用了 Huff/CDIC 压缩，但码表不完整');
+    throw new Error('这本 MOBI 用了 Huff/CDIC 压缩，但码表不完整');
   }
   const off1 = readU32(huff, 8);
   const off2 = readU32(huff, 12);
@@ -367,7 +649,7 @@ function loadHuff(records: Uint8Array[], index: number, count: number): Huffdic 
     maxcode.push(((hi + 1n) << shift) - 1n);
   }
   const phrases: { plain: boolean; data: Uint8Array }[] = [];
-  for (let r = 1; r < count; r++) pushCdic(records[index + r] ?? new Uint8Array(), phrases);
+  for (let r = 1; r < count; r++) pushCdic(await get(index + r), phrases);
   const model: Huffdic = {
     dict1,
     mincode,
@@ -454,19 +736,6 @@ function appendPhrase(model: Huffdic, index: number, out: number[], depth: numbe
   for (const byte of expanded) out.push(byte);
 }
 
-function readRecords(data: Uint8Array): Uint8Array[] {
-  if (data.length < 78) throw new Error('这本 MOBI/PRC 的文件头不完整');
-  const count = readU16(data, 76);
-  if (count <= 0 || 78 + count * 8 > data.length) throw new Error('这本 MOBI/PRC 的记录表不完整');
-  const offsets: number[] = [];
-  for (let i = 0; i < count; i++) offsets.push(readU32(data, 78 + i * 8));
-  return offsets.map((start, i) => {
-    const end = i + 1 < offsets.length ? offsets[i + 1] ?? data.length : data.length;
-    if (start > end || end > data.length) throw new Error('这本 MOBI/PRC 的记录越界了');
-    return data.subarray(start, end);
-  });
-}
-
 function readExth(record: Uint8Array, offset: number): Map<number, Uint8Array[]> {
   const out = new Map<number, Uint8Array[]>();
   if (ascii(record, offset, 4) !== 'EXTH' || offset + 12 > record.length) return out;
@@ -486,26 +755,144 @@ function readExth(record: Uint8Array, offset: number): Map<number, Uint8Array[]>
   return out;
 }
 
-function readFullName(record: Uint8Array, encoding: 'utf-8' | 'windows-1252'): string {
-  if (record.length < 92) return '';
-  const offset = readU32(record, 84);
-  const length = readU32(record, 88);
+function readFullName(record: Uint8Array, encoding: MobiEncoding, mobiAt: number): string {
+  if (mobiAt < 0 || record.length < mobiAt + 76) return '';
+  const offset = readU32(record, mobiAt + 68);
+  const length = readU32(record, mobiAt + 72);
   if (length === 0 || offset + length > record.length) return '';
   return decodeMobiText(record.subarray(offset, offset + length), encoding).replace(/\0/g, '').trim();
 }
 
-function exthText(exth: Map<number, Uint8Array[]>, type: number, encoding: 'utf-8' | 'windows-1252'): string {
+function exthText(exth: Map<number, Uint8Array[]>, type: number, encoding: MobiEncoding): string {
   const bytes = exth.get(type)?.[0];
   if (!bytes) return '';
   return decodeMobiText(bytes, encoding).replace(/\0/g, '').trim();
 }
 
-function decodeMobiText(bytes: Uint8Array, encoding: 'utf-8' | 'windows-1252'): string {
+function exthNumber(exth: Map<number, Uint8Array[]>, type: number): number | undefined {
+  const bytes = exth.get(type)?.[0];
+  if (!bytes || bytes.length < 4) return undefined;
+  const value = readU32(bytes, 0);
+  return value > 0 ? value : undefined;
+}
+
+function mobiEncoding(code: number): MobiEncoding {
+  if (code === 1252) return 'windows-1252';
+  if (code === 1200) return 'utf-16le';
+  if (code === 1201) return 'utf-16be';
+  return 'utf-8';
+}
+
+function decodeMobiText(bytes: Uint8Array, encoding: MobiEncoding): string {
   try {
     return new TextDecoder(encoding).decode(bytes);
   } catch {
     return new TextDecoder('utf-8').decode(bytes);
   }
+}
+
+function decodeEreader(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return decodeMobiText(bytes, 'windows-1252');
+  }
+}
+
+function findMobi(record: Uint8Array): number {
+  if (ascii(record, 16, 4) === 'MOBI') return 16;
+  const limit = Math.min(record.length - 4, 256);
+  for (let i = 17; i <= limit; i++) {
+    if (ascii(record, i, 4) === 'MOBI') return i;
+  }
+  return -1;
+}
+
+function pmlMeta(text: string, name: string): string {
+  const match = new RegExp(String.raw`\\${name}="([^"]*)"`, 'i').exec(text);
+  return (match?.[1] ?? '').trim();
+}
+
+function stripPmlMeta(text: string): string {
+  return text.replace(/\\(TITLE|AUTHOR|PUBLISHER|COPYRIGHT|ISBN|GENERATOR|DATE)="[^"]*"/gi, '');
+}
+
+function extractPmlIndex(text: string): DictEntry[] {
+  const re = /\\I([\s\S]*?)\\I/g;
+  const matches = [...text.matchAll(re)];
+  if (matches.length < 2) return [];
+  const entries: DictEntry[] = [];
+  for (let i = 0; i < matches.length && entries.length < MAX_HEADWORDS; i++) {
+    const key = pmlPlain(matches[i]?.[1] ?? '');
+    if (!key || key.length > 200) continue;
+    const start = (matches[i]?.index ?? 0) + (matches[i]?.[0].length ?? 0);
+    const end = i + 1 < matches.length ? (matches[i + 1]?.index ?? text.length) : text.length;
+    const body = pmlToHtml(text.slice(start, end)).trim();
+    entries.push({ keys: [key], html: body || escapeHtml(key) });
+  }
+  return entries.length >= 2 ? entries : [];
+}
+
+function pmlPlain(text: string): string {
+  return pmlToMarkdown(text).replace(/\*/g, '').replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim();
+}
+
+function pmlToMarkdown(text: string): string {
+  let src = decodePmlEscapes(text).replace(/\\\\/g, '\uE000');
+  src = src.replace(/\\p/g, '\n\n');
+  src = src.replace(/\\[xX]([\s\S]*?)\\[xX]/g, '\n\n# $1\n\n');
+  src = src.replace(/\\[cC]([\s\S]*?)\\[cC]/g, '\n\n$1\n\n');
+  src = src.replace(/\\[bB]([\s\S]*?)\\[bB]/g, '**$1**');
+  src = src.replace(/\\i([\s\S]*?)\\i/g, '*$1*');
+  src = src.replace(/\\I([\s\S]*?)\\I/g, '$1');
+  src = src.replace(/\\[a-zA-Z]/g, '');
+  src = src.replace(/\uE000/g, '\\');
+  return src.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function pmlToHtml(text: string): string {
+  let src = escapeHtml(decodePmlEscapes(text)).replace(/\\\\/g, '\uE000');
+  src = src.replace(/\\p/g, '<br>');
+  src = src.replace(/\\[bB]([\s\S]*?)\\[bB]/g, '<b>$1</b>');
+  src = src.replace(/\\i([\s\S]*?)\\i/g, '<i>$1</i>');
+  src = src.replace(/\\I([\s\S]*?)\\I/g, '$1');
+  src = src.replace(/\\[a-zA-Z]/g, '');
+  src = src.replace(/\uE000/g, '\\');
+  const trimmed = src.trim();
+  return trimmed ? `<p>${trimmed}</p>` : '';
+}
+
+function decodePmlEscapes(text: string): string {
+  return text
+    .replace(/\\a(\d{3})/g, (_all, digits: string) => cp1252Char(Number(digits)))
+    .replace(/\\U([0-9A-Fa-f]{4})/g, (_all, hex: string) => safeCodePoint(parseInt(hex, 16)));
+}
+
+function cp1252Char(code: number): string {
+  if (!Number.isInteger(code) || code < 0 || code > 255) return '';
+  return new TextDecoder('windows-1252').decode(Uint8Array.of(code));
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function palmError(filename: string, problem: string): Error {
+  const ext = extension(filename);
+  if (ext === 'mobi' || ext === 'azw' || ext === 'azw3') return new Error(`这本 MOBI（.${ext}）${problem}`);
+  if (ext === 'prc' || ext === 'pdb') return new Error(`这本 PRC（.${ext}）${problem}`);
+  return new Error(`这个 Palm 文件${problem}`);
+}
+
+function extension(filename: string): string {
+  const base = filename.split(/[/\\]/).pop() ?? filename;
+  const match = /\.([a-z0-9]+)$/i.exec(base);
+  return (match?.[1] ?? '').toLowerCase();
+}
+
+function visible(code: string): string {
+  const cleaned = code.replace(/[^\x20-\x7e]/g, '').trim();
+  return cleaned || '空白';
 }
 
 function pdbName(data: Uint8Array): string {
@@ -563,5 +950,5 @@ function safeCodePoint(value: number): string {
 
 function stem(filename: string): string {
   const base = filename.split(/[/\\]/).pop() ?? filename;
-  return base.replace(/\.(mobi|prc|azw)$/i, '') || '未命名';
+  return base.replace(/\.(mobi|prc|pdb|azw3?)$/i, '') || '未命名';
 }
