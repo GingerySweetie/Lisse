@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import {
@@ -8,6 +8,7 @@ import {
   pageStartFor,
   suggest,
 } from '../lib/dict/bands';
+import { dictionarySections } from '../lib/dict/sections';
 import { sanitizeDefinitionHtml } from '../lib/dict/html';
 import { embedLocalMedia, localMediaRefs } from '../lib/dict/media';
 import { loadResource, readEntries, type OpenDictionary } from '../lib/dict/record';
@@ -17,9 +18,9 @@ import { dictSourceLabel, type DictEntryView, type ThicknessBand } from '../lib/
 import type { Book } from '../types';
 
 export default function DictionaryReader({ book }: { book: Book }) {
-  const [session, setSession] = useState<OpenDictionary | null>(null);
+  const [source, setSession] = useState<OpenDictionary | null>(null);
   const [error, setError] = useState('');
-  const [cursor, setCursor] = useState(book.lastPosition ?? 0);
+  const [original, setOriginal] = useState(book.lastPosition ?? 0);
   const [focus, setFocus] = useState<number | null>(null);
   const [mode, setMode] = useState<'page' | 'entry'>('page');
   const [query, setQuery] = useState('');
@@ -29,6 +30,15 @@ export default function DictionaryReader({ book }: { book: Book }) {
   const [rowsAt, setRowsAt] = useState<number | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const mediaUrls = useRef<string[]>([]);
+
+  const sections = useMemo(() => {
+    if (!source) return [];
+    return dictionarySections(source);
+  }, [source]);
+  const section = sections.find(item => item.positions.has(original)) ?? sections[0];
+  const cursor = section?.positions.get(original) ?? 0;
+  const session = section?.view;
+  function setCursor(index: number) { setOriginal(section?.ids[index] ?? 0); }
 
   useEffect(() => {
     let cancel = false;
@@ -50,8 +60,8 @@ export default function DictionaryReader({ book }: { book: Book }) {
   }, [book.id]);
 
   useEffect(() => {
-    void updateReadingPosition(book.id, cursor);
-  }, [book.id, cursor]);
+    void updateReadingPosition(book.id, original);
+  }, [book.id, original]);
 
   useEffect(() => {
     if (!session) return;
@@ -103,7 +113,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
 
   useEffect(() => {
     scrollerRef.current?.scrollTo({ top: 0 });
-  }, [cursor, mode]);
+  }, [original, mode]);
 
   const total = session?.keys.length ?? 0;
   const page = Math.floor(cursor / DICT_PAGE_SIZE) + 1;
@@ -111,7 +121,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
   const letter = session ? bandAt(session.bands, cursor) : null;
   const prefix = letter ? bandAt(letter.children, cursor) : null;
   const suggestions =
-    session && suggestOpen && query.trim() ? suggest(session, query, 8) : [];
+    source && suggestOpen && query.trim() ? suggest(source, query, 8) : [];
 
   function jump(index: number) {
     setMode('page');
@@ -132,18 +142,26 @@ export default function DictionaryReader({ book }: { book: Book }) {
     if (head) setQuery(head);
   }
 
+  function openSearchHit(id: number, note = '') {
+    setOriginal(id);
+    setMode('entry');
+    setFocus(sections.find(item => item.positions.has(id))?.positions.get(id) ?? null);
+    setQuery(source?.keys[id] ?? '');
+    setNotice(note);
+    setSuggestOpen(false);
+  }
+
   function runSearch(raw = query) {
-    if (!session) return;
-    const hit = findEntry(session, raw);
+    if (!source) return;
+    const hit = findEntry(source, raw);
     if (!hit) {
       setNotice(`没有「${raw.trim()}」`);
       setSuggestOpen(false);
       return;
     }
-    const head = session.keys[hit.index] ?? raw;
-    openAt(
+    const head = source.keys[hit.index] ?? raw;
+    openSearchHit(
       hit.index,
-      'entry',
       hit.exact ? '' : `没有完全一致的词条，这是最接近的「${head}」`,
     );
   }
@@ -233,16 +251,21 @@ export default function DictionaryReader({ book }: { book: Book }) {
                     type="button"
                     className="block w-full truncate px-3 py-1.5 text-left text-sm text-ink-900 hover:bg-lavender-50"
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => openAt(index, 'entry')}
+                    onClick={() => openSearchHit(index)}
                   >
-                    {session?.keys[index]}
+                    {source?.keys[index]}
                   </button>
                 </li>
               ))}
             </ul>
           )}
         </form>
-        {session && session.bands.length > 0 && (
+        {sections.length > 1 && <nav aria-label="词典分区" className="mx-auto mt-2 flex max-w-2xl gap-3">
+          {sections.map(item => <button type="button" key={item.name} aria-pressed={item === section}
+            className={item === section ? 'font-bold' : ''}
+            onClick={() => { jump(0); setOriginal(item.ids[0] ?? 0); }}>{item.name}</button>)}
+        </nav>}
+        {section?.name === '正文' && session && session.bands.length > 0 && (
           <div className="mx-auto mt-3 max-w-2xl">
             <ThicknessBar
               bands={session.bands}
@@ -250,7 +273,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
               label="字母厚度"
               onJump={jump}
             />
-            {letter && letter.children.length > 1 && (
+            {letter && letter.children.length > 0 && (
               <div className="mt-2">
                 <div className="mb-1 text-[11px] text-ink-500">
                   {letter.label} 的分布
@@ -388,6 +411,7 @@ function ThicknessBar({
             style={{ flexGrow: band.count, flexShrink: 0, flexBasis: 0, minWidth }}
             title={band.title ?? `${band.label} · ${band.count.toLocaleString('en-US')} 条`}
             aria-pressed={active}
+            onContextMenu={(event) => { event.preventDefault(); onJump(band.start); }}
             onClick={() => onJump(band.start)}
           >
             <span>{band.label}</span>
