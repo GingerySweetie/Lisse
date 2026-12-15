@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { applyInflection } from '../src/lib/mobi-index.ts';
 import { parseMobi, parseMobiBlob } from '../src/lib/mobi.ts';
 import { openParsed, readEntries } from '../src/lib/dict/record.ts';
 
@@ -86,6 +87,7 @@ function mobiRecord(opts) {
   mobi.set(u32(0x40), 112);
   mobi.set(u16(opts.textStart ?? 1), 176);
   mobi.set(u32(opts.extraFlags ?? 0), 224);
+  if (opts.orthIndex != null) mobi.set(u32(opts.orthIndex), 24);
   const tail = exth(opts.exth ?? []);
   const title = textBytes(opts.title ?? '');
   mobi.set(u32(16 + mobi.length + tail.length), 68);
@@ -385,6 +387,92 @@ test('a mobi with an unknown compression is described as mobi', async () => {
 test('a palm file of another type names that type', async () => {
   const file = pdb('X', 'DATA', 'abcd', [new Uint8Array(16)]);
   await assert.rejects(() => parseMobi(file, 'x.prc'), /DATA/);
+});
+
+function mobiVarint(value) {
+  const bytes = [0x80 | (value & 0x7f)];
+  let rest = value >>> 7;
+  while (rest > 0) {
+    bytes.unshift(rest & 0x7f);
+    rest >>>= 7;
+  }
+  return bytes;
+}
+
+function orthMeta(indexRecords, entryCount) {
+  const tagx = bytesOf([
+    ascii('TAGX'),
+    u32(24),
+    u32(1),
+    [0x01, 0x01, 0x01, 0x00],
+    [0x02, 0x01, 0x02, 0x00],
+    [0x00, 0x00, 0x00, 0x01],
+  ]);
+  const header = new Uint8Array(192);
+  header.set(ascii('INDX'), 0);
+  header.set(u32(192), 4);
+  header.set(u32(indexRecords), 0x18);
+  header.set(u32(65001), 0x1c);
+  header.set(u32(entryCount), 0x24);
+  return bytesOf([header, tagx]);
+}
+
+function orthRecord(entries) {
+  const body = [];
+  const offsets = [];
+  for (const entry of entries) {
+    offsets.push(body.length);
+    const label = utf8(entry.label);
+    body.push(label.length, ...label, 0x03, ...mobiVarint(entry.start), ...mobiVarint(entry.length));
+  }
+  const headerSize = 0x20;
+  const idxtAt = headerSize + body.length;
+  const idxt = [...ascii('IDXT')];
+  for (const offset of offsets) idxt.push(...u16(headerSize + offset));
+  const header = new Uint8Array(headerSize);
+  header.set(ascii('INDX'), 0);
+  header.set(u32(headerSize), 4);
+  header.set(u32(idxtAt), 0x14);
+  header.set(u32(entries.length), 0x18);
+  return bytesOf([header, Uint8Array.from(body), Uint8Array.from(idxt)]);
+}
+
+test('a kindle index supplies headwords when the text has no idx tags', async () => {
+  const syncBody = utf8('<p>sync 使同步</p>');
+  const systemBody = utf8('<p>system 系统</p>');
+  const text = bytesOf([syncBody, systemBody]);
+  const file = pdb('牛津', 'BOOK', 'MOBI', [
+    mobiRecord({
+      compression: 1,
+      textLength: text.length,
+      textCount: 1,
+      title: '牛津',
+      orthIndex: 2,
+      exth: [[501, 'DICT']],
+    }),
+    text,
+    orthMeta(1, 2),
+    orthRecord([
+      { label: 'sync', start: 0, length: syncBody.length },
+      { label: 'system', start: syncBody.length, length: systemBody.length },
+    ]),
+  ]);
+  const parsed = await parseMobi(file, '[1_16]牛津.mobi');
+  assert.equal(parsed.kind, 'dict');
+  if (parsed.kind !== 'dict') return;
+  assert.equal(parsed.dict.source, 'mobi');
+  assert.equal(parsed.dict.title, '牛津');
+  assert.deepEqual(parsed.dict.keys, ['sync', 'system']);
+  assert.match((parsed.dict.notes ?? []).join(''), /索引/);
+  const opened = openParsed(parsed.dict);
+  const sync = await readEntries(opened, 0, 1);
+  assert.match(sync[0]?.body ?? '', /使同步/);
+  const system = await readEntries(opened, 1, 1);
+  assert.match(system[0]?.body ?? '', /系统/);
+});
+
+test('an inflection rule builds the inflected form from the end', () => {
+  assert.equal(applyInflection('sync', Uint8Array.from([0x02, 0x64, 0x65])), 'synced');
 });
 
 test('parseMobiBlob reads the same dictionary', async () => {
