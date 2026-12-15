@@ -34,7 +34,11 @@ import { WisteriaDecor, LeafButton } from '../components/WisteriaDecor';
 import LeafMenu from '../components/LeafMenu';
 import WisteriaMark from '../components/WisteriaMark';
 import { emitClawd } from '../lib/clawd/bus';
-import { beginChatStream, endChatStream } from '../lib/stream-activity';
+import {
+  beginChatStream,
+  finishChatStreamTurn,
+  isCurrentChatStream,
+} from '../lib/stream-activity';
 import { createStreamUiBatcher } from '../lib/stream-ui';
 import { getBedroomTheme } from '../lib/bedroom-themes';
 import { styleIdForPersona } from '../lib/persona-style';
@@ -478,11 +482,13 @@ export default function ChatPage() {
     });
     const clawd = trackClawd(personaId);
 
-    const handoffIds = settings?.workshopHandoffEnabled
-      ? await getSelectedJobIds(conv.id)
-      : undefined;
-
+    // 交接任务读取必须在 try 内。beginChatStream() 已经开始，读取失败
+    // 也要走发送失败提示，并在 finally 里结束本轮，好让用户重发。
     try {
+      const handoffIds = settings?.workshopHandoffEnabled
+        ? await getSelectedJobIds(conv.id)
+        : undefined;
+
       await sendMessage({
         conversation: conv,
         endpoint: ep,
@@ -499,65 +505,87 @@ export default function ChatPage() {
           conversation?.id === conv.id && branch.length > 0 ? branch : undefined,
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (!isCurrentChatStream(controller, abortRef)) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta, stripClwdTaskTags);
         },
         onThinking: (delta, assistantId) => {
+          if (!isCurrentChatStream(controller, abortRef)) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
       });
 
-      streamUi.flushNow();
-      clawd.end(stripClwdTaskTags);
-      streamUi.reset();
+      // Abort is swallowed inside the tool loop, so a superseded send still
+      // arrives here. Only the request that still owns the stop button may
+      // touch the shared streaming UI.
+      if (isCurrentChatStream(controller, abortRef)) {
+        streamUi.flushNow();
+        clawd.end(stripClwdTaskTags);
+        streamUi.reset();
 
-      // In group mode, automatically trigger every other persona to respond in turn.
-      if (isGroup(conv.personaIds) && personas) {
-        const allIds = conv.personaIds ?? [];
-        const otherPersonas = personas.filter(
-          (p) => allIds.includes(p.id) && p.id !== personaId,
-        );
-        for (const speaker of otherPersonas) {
-          if (controller.signal.aborted) break;
-          const override = conv.personaModels?.[speaker.id];
-          const epToUse = override
-            ? (endpoints?.find((e) => e.id === override.endpointId) ?? ep)
-            : ep;
-          const modelToUse = override?.model ?? model;
-          const speakerOthers = personas.filter(
-            (p) => allIds.includes(p.id) && p.id !== speaker.id,
+        // In group mode, automatically trigger every other persona to respond in turn.
+        if (!controller.signal.aborted && isGroup(conv.personaIds) && personas) {
+          const allIds = conv.personaIds ?? [];
+          const otherPersonas = personas.filter(
+            (p) => allIds.includes(p.id) && p.id !== personaId,
           );
-          streamUi.beginTurn();
-          const speakerClawd = trackClawd(speaker.id);
-          await letPersonaSpeak({
-            conversation: conv,
-            endpoint: epToUse,
-            model: modelToUse,
-            persona: speaker,
-            style: styleFor(speaker.id),
-            groupOthers: speakerOthers.length > 0 ? speakerOthers : undefined,
-            signal: controller.signal,
-            onDelta: (delta, assistantId) => {
-              speakerClawd.delta(delta);
-              streamUi.appendText(assistantId, delta);
-            },
-            onThinking: (delta, assistantId) => {
-              speakerClawd.thinking();
-              streamUi.appendThinking(assistantId, delta);
-            },
+          for (const speaker of otherPersonas) {
+            if (
+              controller.signal.aborted ||
+              !isCurrentChatStream(controller, abortRef)
+            ) {
+              break;
+            }
+            const override = conv.personaModels?.[speaker.id];
+            const epToUse = override
+              ? (endpoints?.find((e) => e.id === override.endpointId) ?? ep)
+              : ep;
+            const modelToUse = override?.model ?? model;
+            const speakerOthers = personas.filter(
+              (p) => allIds.includes(p.id) && p.id !== speaker.id,
+            );
+            streamUi.beginTurn();
+            const speakerClawd = trackClawd(speaker.id);
+            await letPersonaSpeak({
+              conversation: conv,
+              endpoint: epToUse,
+              model: modelToUse,
+              persona: speaker,
+              style: styleFor(speaker.id),
+              groupOthers: speakerOthers.length > 0 ? speakerOthers : undefined,
+              signal: controller.signal,
+              onDelta: (delta, assistantId) => {
+                if (!isCurrentChatStream(controller, abortRef)) return;
+                speakerClawd.delta(delta);
+                streamUi.appendText(assistantId, delta);
+              },
+              onThinking: (delta, assistantId) => {
+                if (!isCurrentChatStream(controller, abortRef)) return;
+                speakerClawd.thinking();
+                streamUi.appendThinking(assistantId, delta);
+              },
+            });
+            if (
+              controller.signal.aborted ||
+              !isCurrentChatStream(controller, abortRef)
+            ) {
+              break;
+            }
+            streamUi.flushNow();
+            speakerClawd.end();
+            streamUi.reset();
+          }
+        }
+
+        if (isCurrentChatStream(controller, abortRef)) {
+          await saveSettings({
+            defaultEndpointId: ep.id,
+            defaultModel: model,
+            defaultPersonaId: personaId,
           });
-          streamUi.flushNow();
-          speakerClawd.end();
-          streamUi.reset();
         }
       }
-
-      await saveSettings({
-        defaultEndpointId: ep.id,
-        defaultModel: model,
-        defaultPersonaId: personaId,
-      });
     } catch (e) {
       if (!controller.signal.aborted) {
         emitClawd({ type: 'stream-error' });
@@ -566,13 +594,11 @@ export default function ChatPage() {
       const { formatStorageError } = await import('../lib/storage-guards');
       alert(formatStorageError(e));
     } finally {
-      endChatStream();
-      streamUi.reset();
-      // Only clear abortRef if it still points to OUR controller — handleEdit
-      // may have already installed a new controller while we were awaiting.
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
+      finishChatStreamTurn({
+        controller,
+        abortRef,
+        resetUi: () => streamUi.reset(),
+      });
     }
   }
 
@@ -639,16 +665,20 @@ export default function ChatPage() {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (!isCurrentChatStream(controller, abortRef)) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          if (!isCurrentChatStream(controller, abortRef)) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
       });
-      streamUi.flushNow();
-      clawd.end();
+      if (isCurrentChatStream(controller, abortRef)) {
+        streamUi.flushNow();
+        clawd.end();
+      }
     } catch (e) {
       if (!controller.signal.aborted) emitClawd({ type: 'stream-error' });
       // editUserMessage / streamAssistant 内部本来会把 assistant
@@ -657,9 +687,11 @@ export default function ChatPage() {
       // 避免「保存并重发」点完没动静.
       console.error('[edit] 重发失败:', e);
     } finally {
-      endChatStream();
-      streamUi.reset();
-      abortRef.current = null;
+      finishChatStreamTurn({
+        controller,
+        abortRef,
+        resetUi: () => streamUi.reset(),
+      });
     }
   }
 
@@ -684,25 +716,29 @@ export default function ChatPage() {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (!isCurrentChatStream(controller, abortRef)) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          if (!isCurrentChatStream(controller, abortRef)) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
       });
-      streamUi.flushNow();
-      clawd.end();
+      if (isCurrentChatStream(controller, abortRef)) {
+        streamUi.flushNow();
+        clawd.end();
+      }
     } catch (e) {
       if (!controller.signal.aborted) emitClawd({ type: 'stream-error' });
       console.error('[regenerate] 重生成失败:', e);
     } finally {
-      endChatStream();
-      streamUi.reset();
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
+      finishChatStreamTurn({
+        controller,
+        abortRef,
+        resetUi: () => streamUi.reset(),
+      });
     }
   }
 
