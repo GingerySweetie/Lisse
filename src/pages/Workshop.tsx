@@ -68,6 +68,12 @@ import {
   runCursorCloudAgent,
   watchCursorCloudRun,
 } from '../lib/workshop/run-cursor-agent';
+import {
+  isXaiApiKey,
+  listXaiModels,
+  pickXaiModel,
+  xaiWorkshopEndpoint,
+} from '../lib/workshop/xai-api';
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -269,6 +275,10 @@ export default function WorkshopPage() {
       if (key !== cursorKey) setCursorKey(key);
       setStoredCursorApiKey(key);
       setStoredCursorApiBase(cursorBase.trim());
+      if (isXaiApiKey(key)) {
+        await connectXaiKey(key);
+        return;
+      }
       const me = await verifyCursorApiKey(key, cursorBase.trim() || undefined);
       setCursorMe(me);
       try {
@@ -293,6 +303,38 @@ export default function WorkshopPage() {
     }
   }
 
+  /** xai- keys never hit Cloud Agents. Verify Grok, then load the repo. */
+  async function connectXaiKey(key: string) {
+    const parsed = parseRepoInput(repoInput);
+    if (!parsed) {
+      throw new Error('请输入有效的仓库地址，例：owner/repo 或 https://github.com/owner/repo');
+    }
+    if (!ghToken.trim()) {
+      throw new Error('Grok Key 可以直接炼制。写仓库还要一把 GitHub Token，填在 Key 下面即可。');
+    }
+    const ids = await listXaiModels(key);
+    const cfg: GitHubConfig = { token: ghToken.trim(), ...parsed };
+    await verifyToken(cfg.token);
+    const info = await getRepo(cfg);
+    const tree = await getFileTree(cfg, info.defaultBranch);
+    setGhConfig(cfg);
+    setRepoInfo(info);
+    setFileTree(tree);
+    setCommittingBranch(`workshop/${Date.now().toString(36)}`);
+    localStorage.setItem(GH_TOKEN_KEY, cfg.token);
+    localStorage.setItem(GH_REPO_KEY, repoInput);
+    const models = ids.map((id) => ({ id, displayName: id }));
+    setCursorModels(models);
+    setCursorModelId(pickXaiModel(ids));
+    setCursorMe({
+      apiKeyName: 'Grok API',
+      createdAt: new Date().toISOString(),
+      userEmail: 'api.x.ai',
+    });
+    setCursorAgent(null);
+    setCursorAgentList([]);
+  }
+
   function handleCursorDisconnect() {
     abortRef.current?.abort();
     setCursorMe(null);
@@ -305,13 +347,13 @@ export default function WorkshopPage() {
 
   // Periodically refresh agent list while Cursor Cloud is connected
   useEffect(() => {
-    if (engine !== 'cursor' || !cursorMe) return;
+    if (engine !== 'cursor' || !cursorMe || isXaiApiKey(cursorKey)) return;
     void refreshCursorAgents();
     const t = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refreshCursorAgents();
     }, 8000);
     return () => window.clearInterval(t);
-  }, [engine, cursorMe, refreshCursorAgents]);
+  }, [engine, cursorMe, cursorKey, refreshCursorAgents]);
 
   // ── GitHub 连接 ────────────────────────────────────────────────────
 
@@ -357,6 +399,10 @@ export default function WorkshopPage() {
   // ── 运行 Agent ─────────────────────────────────────────────────────
 
   async function handleRun(followUp = false) {
+    if (engine === 'cursor' && isXaiApiKey(cursorKey)) {
+      await handleRunXai();
+      return;
+    }
     if (engine === 'cursor') {
       await handleRunCursor(followUp);
       return;
@@ -407,6 +453,67 @@ export default function WorkshopPage() {
           `炼制完成！修改了 ${result.stagedChanges.length} 个文件，Token 用量: ${inp + out}`,
           'success',
         );
+        setRunState('done');
+      }
+    } catch (e) {
+      if ((e as { name?: string }).name !== 'AbortError') {
+        addLog(`发生错误: ${e instanceof Error ? e.message : String(e)}`, 'error');
+        setRunState('error');
+      } else {
+        addLog('已停止', 'info');
+        setRunState('idle');
+      }
+    }
+  }
+
+  async function handleRunXai() {
+    const prompt = taskText.trim();
+    const model = cursorModelId || pickXaiModel(cursorModels.map((m) => m.id));
+    if (!cursorMe || !ghConfig || !repoInfo || !prompt) return;
+
+    abortRef.current?.abort();
+    setRunState('running');
+    setLogs([]);
+    setStagedChanges([]);
+    setAgentSummary('');
+    setUsage(null);
+    setBeautyReport(null);
+    setCommitDone(null);
+    setCursorAgent(null);
+    setCursorBranches([]);
+    setActiveTab('changes');
+
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const endpoint = xaiWorkshopEndpoint(cursorKey, cursorModels.map((m) => m.id));
+
+    addLog(`Grok 炼制: ${prompt.slice(0, 60)}${prompt.length > 60 ? '…' : ''}`, 'system');
+    addLog(`模型: ${model} · api.x.ai`, 'info');
+    addLog(`仓库: ${repoInfo.fullName}`, 'info');
+
+    try {
+      const result = await runWorkshopAgent({
+        endpoint,
+        model,
+        taskText: prompt,
+        cfg: ghConfig,
+        fileTree,
+        defaultBranch: repoInfo.defaultBranch,
+        repoFullName: repoInfo.fullName,
+        signal: ctrl.signal,
+        onLog: addLog,
+      });
+
+      if (result.errored && result.stagedChanges.length === 0) {
+        addLog(`Agent 出错: ${result.errorMessage}`, 'error');
+        setRunState('error');
+      } else {
+        setStagedChanges(result.stagedChanges);
+        setAgentSummary(result.summary);
+        const inp = result.usage?.inputTokens ?? 0;
+        const out = result.usage?.outputTokens ?? 0;
+        setUsage({ inputTokens: inp, outputTokens: out, cost: estimateCost(model, inp, out) });
+        addLog(`炼制完成！修改了 ${result.stagedChanges.length} 个文件`, 'success');
         setRunState('done');
       }
     } catch (e) {
@@ -626,7 +733,7 @@ export default function WorkshopPage() {
     // Cursor Cloud: only detaches the watcher — cloud keeps running unless
     // the user explicitly cancels from the agent list.
     abortRef.current?.abort();
-    if (engine === 'cursor') {
+    if (engine === 'cursor' && !isXaiApiKey(cursorKey)) {
       setRunState('idle');
     }
   }
@@ -655,7 +762,12 @@ export default function WorkshopPage() {
   // ── 美化审查 ────────────────────────────────────────────────────────
 
   async function handleBeautyReview() {
-    if (!activeEndpoint) return;
+    const directGrok = isXaiApiKey(cursorKey);
+    const endpoint = directGrok
+      ? xaiWorkshopEndpoint(cursorKey, cursorModels.map((m) => m.id))
+      : activeEndpoint;
+    const model = directGrok ? cursorModelId || pickXaiModel(cursorModels.map((m) => m.id)) : selectedModel;
+    if (!endpoint) return;
     setBeautyRunning(true);
     setBeautyReport(null);
     setActiveTab('beauty');
@@ -668,8 +780,8 @@ export default function WorkshopPage() {
 
     try {
       const report = await runBeautyReview({
-        endpoint: activeEndpoint,
-        model: selectedModel,
+        endpoint,
+        model,
         files: fileCache,
         stagedChanges: staged,
         onDelta: () => {},
@@ -694,11 +806,15 @@ export default function WorkshopPage() {
 
   const isConnected = !!ghConfig && !!repoInfo;
   const cursorReady = !!cursorMe && !!cursorRepoUrl;
+  const directGrok = engine === 'cursor' && isXaiApiKey(cursorKey);
   // Cursor Cloud: allow dispatching another agent while one is being watched.
+  // Grok keys run in the browser, one task at a time, same as the local engine.
   const canRun =
     !!taskText.trim() &&
     (engine === 'cursor'
-      ? cursorReady
+      ? directGrok
+        ? cursorReady && isConnected && runState !== 'running'
+        : cursorReady
       : runState !== 'running' && isConnected && !!activeEndpoint);
 
   return (
@@ -739,6 +855,8 @@ export default function WorkshopPage() {
               onApiBaseChange={setCursorBase}
               repoInput={repoInput}
               onRepoInputChange={setRepoInput}
+              ghToken={ghToken}
+              onGhTokenChange={setGhToken}
               me={cursorMe}
               connecting={cursorConnecting}
               error={cursorError}
@@ -775,7 +893,7 @@ export default function WorkshopPage() {
           )}
 
           {/* Cursor Cloud Agents 列表（可多开，云端后台跑） */}
-          {engine === 'cursor' && cursorMe && (
+          {engine === 'cursor' && cursorMe && !directGrok && (
             <CursorAgentsCard
               agents={cursorAgentList}
               runs={cursorRunByAgent}
@@ -815,6 +933,7 @@ export default function WorkshopPage() {
               cursorModels={cursorModels}
               cursorModelId={cursorModelId}
               onCursorModelChange={setCursorModelId}
+              directGrok={directGrok}
               autoCreatePR={autoCreatePR}
               onAutoCreatePRChange={setAutoCreatePR}
               agentMode={agentMode}
@@ -832,7 +951,7 @@ export default function WorkshopPage() {
           )}
 
           {/* Cursor 结果 */}
-          {engine === 'cursor' && cursorAgent && runState !== 'running' && (
+          {engine === 'cursor' && !directGrok && cursorAgent && runState !== 'running' && (
             <CursorResultCard
               agent={cursorAgent}
               summary={agentSummary}
@@ -846,12 +965,12 @@ export default function WorkshopPage() {
           )}
 
           {/* 本地结果面板 */}
-          {engine === 'local' && runState === 'done' && (
+          {(engine === 'local' || directGrok) && runState === 'done' && (
             <ResultPanel
               stagedChanges={stagedChanges}
               agentSummary={agentSummary}
               usage={usage}
-              model={selectedModel}
+              model={directGrok ? cursorModelId || selectedModel : selectedModel}
               beautyReport={beautyReport}
               beautyRunning={beautyRunning}
               activeTab={activeTab}
@@ -1142,6 +1261,8 @@ function CursorSetupCard({
   onApiBaseChange,
   repoInput,
   onRepoInputChange,
+  ghToken,
+  onGhTokenChange,
   me,
   connecting,
   error,
@@ -1155,6 +1276,8 @@ function CursorSetupCard({
   onApiBaseChange: (v: string) => void;
   repoInput: string;
   onRepoInputChange: (v: string) => void;
+  ghToken: string;
+  onGhTokenChange: (v: string) => void;
   me: CursorMe | null;
   connecting: boolean;
   error: string;
@@ -1164,7 +1287,9 @@ function CursorSetupCard({
 }) {
   const [showKey, setShowKey] = useState(false);
   const [collapsed, setCollapsed] = useState(!!me);
+  const grokKey = isXaiApiKey(apiKey);
   const needsProxyHint =
+    !grokKey &&
     !!error &&
     (error.includes('CORS') ||
       error.includes('反代') ||
@@ -1178,10 +1303,10 @@ function CursorSetupCard({
         onClick={() => setCollapsed((c) => !c)}
       >
         <Cloud size={16} className={me ? 'text-sky-500' : 'text-ink-400'} />
-        <span className="font-medium text-ink-700">Cursor Cloud</span>
+        <span className="font-medium text-ink-700">{grokKey ? 'Grok' : 'Cursor Cloud'}</span>
         {me && (
           <span className="ml-1 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] text-sky-700 ring-1 ring-sky-200">
-            {me.userEmail || me.apiKeyName}
+            {grokKey ? '直接炼制' : me.userEmail || me.apiKeyName}
           </span>
         )}
         <div className="flex-1" />
@@ -1197,14 +1322,14 @@ function CursorSetupCard({
             <>
               <div>
                 <label className="mb-1 block text-xs font-medium text-ink-500">
-                  Cursor API Key
+                  {grokKey ? 'Grok API Key' : 'API Key'}
                 </label>
                 <div className="flex gap-2">
                   <input
                     type={showKey ? 'text' : 'password'}
                     value={apiKey}
                     onChange={(e) => onApiKeyChange(e.target.value)}
-                    placeholder="个人 Key，cursor_ / crsr_ 开头"
+                    placeholder="xai-… 直接炼制，或 cursor_…"
                     className="workshop-input flex-1"
                     autoComplete="off"
                   />
@@ -1217,23 +1342,44 @@ function CursorSetupCard({
                   </button>
                 </div>
                 <p className="mt-1 text-[11px] text-ink-400">
-                  Key 只存在浏览器本地，用量计入该 Cursor 账号。改版后的团队 Key（
-                  <code className="rounded bg-ink-50 px-1">grok_</code>
-                  ）Cloud Agents 不认。请在 API Keys 的 <span className="text-ink-600">User</span> 页新建个人 Key，勾选 Run agents。
-                  <a
-                    href="https://cursor.com/dashboard/api"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="ml-1 text-sky-600 underline"
-                  >
-                    打开 API Keys →
-                  </a>
+                  {grokKey ? (
+                    <>
+                      这是 console.x.ai 的 Key，粘贴就能炼制，不用勾权限。用量走 Grok。Key 只存在浏览器本地。
+                    </>
+                  ) : (
+                    <>
+                      Key 只存在浏览器本地。
+                      <code className="mx-1 rounded bg-ink-50 px-1">xai-</code>
+                      开头直接走 Grok 改仓库。
+                      <code className="mx-1 rounded bg-ink-50 px-1">cursor_</code>
+                      走 Cloud Agents。
+                    </>
+                  )}
                 </p>
               </div>
 
+              {grokKey && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-ink-500">
+                    GitHub Token（读写这个仓库）
+                  </label>
+                  <input
+                    type="password"
+                    value={ghToken}
+                    onChange={(e) => onGhTokenChange(e.target.value)}
+                    placeholder="ghp_… 或 github_pat_…"
+                    className="workshop-input w-full"
+                    autoComplete="off"
+                  />
+                  <p className="mt-1 text-[11px] text-ink-400">
+                    Grok 在浏览器里改文件，提交前会先给你看 diff。Token 只存在这台设备。
+                  </p>
+                </div>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-medium text-ink-500">
-                  仓库（Cursor GitHub App 已授权的）
+                  {grokKey ? '仓库' : '仓库（Cursor GitHub App 已授权的）'}
                 </label>
                 <input
                   type="text"
@@ -1244,6 +1390,7 @@ function CursorSetupCard({
                 />
               </div>
 
+              {!grokKey && (
               <div className={needsProxyHint ? 'rounded-lg ring-1 ring-amber-300 bg-amber-50/50 p-2.5' : ''}>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <label className="block text-xs font-medium text-ink-500">
@@ -1271,6 +1418,7 @@ function CursorSetupCard({
                   <code className="mx-1 rounded bg-ink-50 px-1">{PROXY_BASE}</code>
                 </p>
               </div>
+              )}
 
               {error && (
                 <div className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 ring-1 ring-red-200">
@@ -1293,13 +1441,13 @@ function CursorSetupCard({
               <button
                 type="button"
                 onClick={onConnect}
-                disabled={connecting || !apiKey.trim() || !repoInput.trim()}
+                disabled={connecting || !apiKey.trim() || !repoInput.trim() || (grokKey && !ghToken.trim())}
                 className="workshop-btn-primary w-full"
               >
                 {connecting ? (
                   <><Loader2 size={14} className="animate-spin" /> 验证中…</>
                 ) : (
-                  <><KeyRound size={14} /> 连接 Cursor</>
+                  <><KeyRound size={14} /> {grokKey ? '连接 Grok' : '连接 Cursor'}</>
                 )}
               </button>
             </>
@@ -1310,7 +1458,7 @@ function CursorSetupCard({
                 <div>
                   <div className="font-medium">{me.apiKeyName}</div>
                   <div className="text-[11px] text-sky-700">
-                    {me.userEmail || 'service account'} · {repoInput}
+                    {grokKey ? 'api.x.ai · 改完确认再提交' : me.userEmail || 'service account'} · {repoInput}
                   </div>
                 </div>
               </div>
@@ -1328,7 +1476,7 @@ function CursorSetupCard({
                 onClick={onDisconnect}
                 className="w-full rounded-lg border border-lavender-100 py-1.5 text-xs text-ink-500 transition hover:bg-lavender-50"
               >
-                断开 Cursor
+                {grokKey ? '断开 Grok' : '断开 Cursor'}
               </button>
             </div>
           )}
@@ -1586,6 +1734,7 @@ function TaskCard({
   cursorModels,
   cursorModelId,
   onCursorModelChange,
+  directGrok,
   autoCreatePR,
   onAutoCreatePRChange,
   agentMode,
@@ -1606,6 +1755,7 @@ function TaskCard({
   cursorModels: CursorModel[];
   cursorModelId: string;
   onCursorModelChange: (id: string) => void;
+  directGrok: boolean;
   autoCreatePR: boolean;
   onAutoCreatePRChange: (v: boolean) => void;
   agentMode: 'agent' | 'plan';
@@ -1626,7 +1776,7 @@ function TaskCard({
         <span className="font-medium text-ink-700">炼制任务</span>
         {engine === 'cursor' ? (
           <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200">
-            Cursor 额度
+            {directGrok ? 'Grok 额度' : 'Cursor 额度'}
           </span>
         ) : cheap ? (
           <span className="rounded-full bg-green-50 px-2 py-0.5 text-[10px] font-medium text-green-700 ring-1 ring-green-200">
@@ -1641,7 +1791,7 @@ function TaskCard({
         placeholder="用一句话描述要做什么…&#10;例：给所有按钮添加 loading 状态&#10;例：把 fetch 调用统一改成 axios&#10;例：给项目添加深色模式支持"
         rows={4}
         className="workshop-input w-full resize-none"
-        disabled={engine === 'local' && runState === 'running'}
+        disabled={(engine === 'local' || directGrok) && runState === 'running'}
       />
 
       {engine === 'local' ? (
@@ -1672,6 +1822,18 @@ function TaskCard({
             ))}
           </select>
         </div>
+      ) : directGrok ? (
+        <select
+          value={cursorModelId}
+          onChange={(e) => onCursorModelChange(e.target.value)}
+          className="workshop-select w-full"
+        >
+          {cursorModels.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.displayName || m.id}
+            </option>
+          ))}
+        </select>
       ) : (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
@@ -1708,7 +1870,7 @@ function TaskCard({
         </div>
       )}
 
-      {engine === 'cursor' ? (
+      {engine === 'cursor' && !directGrok ? (
         <div className="space-y-2">
           <button
             type="button"
@@ -1735,16 +1897,34 @@ function TaskCard({
             派发后由 Cursor 云端后台施工，可关页面；可同时开多个 Agent。
           </p>
         </div>
-      ) : runState !== 'running' ? (
+      ) : directGrok && runState === 'running' ? (
         <button
           type="button"
-          onClick={onRun}
-          disabled={!canRun}
-          className="workshop-btn-primary w-full"
+          onClick={onStop}
+          className="w-full rounded-xl border border-amber-200 bg-amber-50 py-2.5 text-sm font-medium text-amber-800 transition hover:bg-amber-100"
         >
-          <Play size={14} />
-          开始炼制
+          <div className="flex items-center justify-center gap-2">
+            <Loader2 size={14} className="animate-spin" />
+            停止炼制
+          </div>
         </button>
+      ) : runState !== 'running' ? (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={onRun}
+            disabled={!canRun}
+            className="workshop-btn-primary w-full"
+          >
+            <Play size={14} />
+            {directGrok ? '用 Grok 炼制' : '开始炼制'}
+          </button>
+          {directGrok && (
+            <p className="text-[11px] text-ink-400">
+              用这把 Grok Key 直接改仓库。改完先看 diff，确认后再提交。
+            </p>
+          )}
+        </div>
       ) : (
         <button
           type="button"

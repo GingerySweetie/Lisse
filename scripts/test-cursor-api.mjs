@@ -14,6 +14,7 @@ import {
   resolveCursorApiBase,
   toGithubRepoUrl,
 } from '../src/lib/workshop/cursor-api.ts';
+import { isXaiApiKey, pickXaiModel } from '../src/lib/workshop/xai-api.ts';
 
 test('toGithubRepoUrl parses owner/repo and full URLs', () => {
   assert.equal(toGithubRepoUrl('acme/payments'), 'https://github.com/acme/payments');
@@ -52,6 +53,19 @@ test('explainCursorAuthError points grok_ team keys at a personal key', () => {
     explainCursorAuthError(500, 'error', 'boom', 'cursor_abc'),
     'boom',
   );
+});
+
+test('xai- keys are Grok keys and skip the Cloud Agents permission hunt', () => {
+  assert.equal(isXaiApiKey('  xai-abc  '), true);
+  assert.equal(isXaiApiKey('Bearer xai-abc'), true);
+  assert.equal(isXaiApiKey('cursor_abc'), false);
+  assert.equal(isXaiApiKey('grok_abc'), false);
+  const msg = explainCursorAuthError(401, 'error', 'Invalid User API Key', 'xai-abc');
+  assert.match(msg, /api\.x\.ai/);
+  assert.doesNotMatch(msg, /勾选 Run agents/);
+  assert.equal(pickXaiModel(['grok-4', 'grok-4.7', 'grok-2-image']), 'grok-4.7');
+  assert.equal(pickXaiModel(['grok-4.7-0311', 'grok-2']), 'grok-4.7-0311');
+  assert.equal(pickXaiModel([]), 'grok-4.7');
 });
 
 test('resolveCursorApiBase honors explicit override', () => {
