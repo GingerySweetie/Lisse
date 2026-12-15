@@ -79,7 +79,7 @@ export async function parseMobi(
     return await parsePalm(
       await openPalm(async (start, end) => data.subarray(start, end), data.length, filename),
       filename,
-      onProgress,
+      progressReporter(onProgress),
     );
   } catch (error) {
     throw asPalmError(error, 'container');
@@ -93,10 +93,23 @@ export async function parseMobiBlob(
   onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
   try {
+    // Palm text records are small and normally consumed in file order.
+    const windowSize = 256 * 1024;
+    let windowStart = 0;
+    let windowBytes: Uint8Array = new Uint8Array(0);
+    async function read(start: number, end: number) {
+      if (end - start > windowSize) return readBlob(blob, start, end);
+      if (start < windowStart || end > windowStart + windowBytes.length) {
+        const bytes = await readBlob(blob, start, Math.min(blob.size, start + windowSize));
+        windowStart = start;
+        windowBytes = bytes;
+      }
+      return windowBytes.subarray(start - windowStart, end - windowStart);
+    }
     return await parsePalm(
-      await openPalm((start, end) => readBlob(blob, start, end), blob.size, filename),
+      await openPalm(read, blob.size, filename),
       filename,
-      onProgress,
+      progressReporter(onProgress),
     );
   } catch (error) {
     throw asPalmError(error, 'container');
@@ -206,6 +219,20 @@ function containerName(container: Container): PalmDetectedFormat {
   return 'PalmDOC';
 }
 
+function progressReporter(notify?: (progress: MobiProgress) => void) {
+  if (!notify) return undefined;
+  let phase = '';
+  let lastPaint = 0;
+  return async (progress: MobiProgress) => {
+    const now = performance.now();
+    if (progress.phase === phase && progress.done !== progress.total && now - lastPaint < 32) return;
+    phase = progress.phase;
+    lastPaint = now;
+    notify(progress);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+}
+
 async function tick(
   onProgress: ((progress: MobiProgress) => void) | undefined,
   phase: string,
@@ -214,10 +241,7 @@ async function tick(
   format?: PalmDetectedFormat,
 ) {
   if (!onProgress) return;
-  onProgress({ phase, done, total, format });
-  if (done === 0 || done === total || done % 8 === 0) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
+  await onProgress({ phase, done, total, format });
 }
 
 function looksLikeEreader(header: Uint8Array): boolean {
