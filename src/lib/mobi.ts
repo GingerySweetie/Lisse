@@ -5,11 +5,12 @@ import { MAX_BOOK_CONTENT_CHARS } from './storage-guards.ts';
 import type { TocEntry } from '../types';
 
 /**
- * Unencrypted Palm databases.
- * Kindle MOBI (creator MOBI, also `.azw` / `.azw3`, and a `.prc` that is
- * really Mobipocket) streams `<idx:entry>` headwords without building one
- * giant string. eReader PRC (type PNRd, creator PPrs) and PalmDOC PRC
- * (type TEXt, creator REAd) stay on their own paths. DRM is refused.
+ * Unencrypted Palm databases. `.prc` and `.mobi` share this parser.
+ * The container comes from the PDB type/creator together with record 0,
+ * not from the filename and not from the type code BOOK by itself.
+ * Mobipocket has creator MOBI or a MOBI header. eReader is PNRd/PPrs or
+ * the eReader header magic. Anything else with a PalmDOC compression
+ * header is PalmDOC. DRM is refused.
  */
 
 const MAX_RECORD_BYTES = 4 * 1024 * 1024;
@@ -21,6 +22,26 @@ const EREADER_MAGIC = 2560;
 type MobiEncoding = 'utf-8' | 'windows-1252' | 'utf-16le' | 'utf-16be';
 type Container = 'mobi' | 'palmdoc' | 'ereader';
 
+export type PalmDetectedFormat = 'Mobipocket' | 'eReader' | 'PalmDOC';
+export type PalmFailureStage = 'container' | 'decompress' | 'index' | 'entries';
+
+export class PalmParseError extends Error {
+  readonly stage: PalmFailureStage;
+
+  constructor(stage: PalmFailureStage, message: string) {
+    super(message);
+    this.name = 'PalmParseError';
+    this.stage = stage;
+  }
+}
+
+export function palmFailureStageLabel(stage: PalmFailureStage): string {
+  if (stage === 'container') return '容器识别';
+  if (stage === 'decompress') return '正文解压';
+  if (stage === 'index') return '词典索引';
+  return '词条提取';
+}
+
 export interface ParsedMobiBook {
   kind: 'book';
   title: string;
@@ -28,18 +49,22 @@ export interface ParsedMobiBook {
   content: string;
   format: 'md';
   toc: TocEntry[];
+  detected: PalmDetectedFormat;
 }
 
 export interface ParsedMobiDict {
   kind: 'dict';
   author?: string;
   dict: ParsedDict;
+  detected: PalmDetectedFormat;
 }
 
 export interface MobiProgress {
   phase: string;
   done: number;
   total: number;
+  /** Detected container. Kept separate from the filename the user picked. */
+  format?: PalmDetectedFormat;
 }
 
 export async function parseMobi(
@@ -47,11 +72,15 @@ export async function parseMobi(
   filename = 'book.mobi',
   onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
-  return parsePalm(
-    await openPalm(async (start, end) => data.subarray(start, end), data.length, filename),
-    filename,
-    onProgress,
-  );
+  try {
+    return await parsePalm(
+      await openPalm(async (start, end) => data.subarray(start, end), data.length, filename),
+      filename,
+      onProgress,
+    );
+  } catch (error) {
+    throw asPalmError(error, 'container');
+  }
 }
 
 /** Reads the Palm record table, then each record, without copying the whole file first. */
@@ -60,11 +89,21 @@ export async function parseMobiBlob(
   filename = 'book.mobi',
   onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
-  return parsePalm(
-    await openPalm((start, end) => readBlob(blob, start, end), blob.size, filename),
-    filename,
-    onProgress,
-  );
+  try {
+    return await parsePalm(
+      await openPalm((start, end) => readBlob(blob, start, end), blob.size, filename),
+      filename,
+      onProgress,
+    );
+  } catch (error) {
+    throw asPalmError(error, 'container');
+  }
+}
+
+function asPalmError(error: unknown, stage: PalmFailureStage): PalmParseError {
+  if (error instanceof PalmParseError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new PalmParseError(stage, message);
 }
 
 interface PalmFile {
@@ -106,37 +145,39 @@ async function parsePalm(
   filename: string,
   onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
-  // A .mobi / .azw name is Kindle even when a file manager labels the same bytes as PRC.
-  const kindleFile = isKindleName(filename);
-  let container = containerOf(file.type, file.creator);
-  if (kindleFile) container = 'mobi';
-  else if (container !== 'mobi') {
-    const head = await file.get(0);
-    if (looksLikeEreader(head)) container = 'ereader';
-  }
+  const head = await file.get(0);
+  const container = detectContainer(file.type, file.creator, head);
   if (container === 'unknown') {
-    throw new Error(
-      `认不出这个 Palm 文件（类型 ${visible(file.type)}，创建者 ${visible(file.creator)}）。Kindle 词典的创建者是 MOBI，eReader PRC 的类型是 PNRd。`,
+    throw new PalmParseError(
+      'container',
+      `认不出这个 Palm 文件（类型 ${visible(file.type)}，创建者 ${visible(file.creator)}）。Mobipocket 要有 MOBI 头，eReader 的类型是 PNRd。`,
     );
   }
-  await tick(onProgress, container === 'mobi' ? '正在解析 MOBI' : '正在解析 PRC', 0, 1);
-  if (container === 'ereader') return parseEreader(file, filename, onProgress);
-  return parseMobipocket(file, filename, container, onProgress);
+  const format = containerName(container);
+  await tick(onProgress, '正在读取', 0, 1, format);
+  if (container === 'ereader') return parseEreader(file, filename, onProgress, format);
+  return parseMobipocket(file, filename, container, onProgress, format);
 }
 
-function isKindleName(filename: string): boolean {
-  const ext = extension(filename);
-  return ext === 'mobi' || ext === 'azw' || ext === 'azw3';
-}
-
-function containerOf(type: string, creator: string): Container | 'unknown' {
-  const kind = creator.toUpperCase();
+function detectContainer(type: string, creator: string, record0: Uint8Array): Container | 'unknown' {
   const code = type.toUpperCase();
-  if (kind === 'PPRS' || code === 'PNRD') return 'ereader';
-  if (kind === 'MOBI') return 'mobi';
+  const kind = creator.toUpperCase();
+  const mobiMagic = findMobi(record0) >= 0;
+  const ereader = kind === 'PPRS' || code === 'PNRD' || looksLikeEreader(record0);
+  if (ereader && !mobiMagic) return 'ereader';
+  if (kind === 'MOBI' || mobiMagic) return 'mobi';
   if (kind === 'READ' || code === 'TEXT') return 'palmdoc';
-  if (code === 'BOOK') return 'mobi';
+  if (record0.length >= 2) {
+    const compression = readU16(record0, 0);
+    if ((compression === 1 || compression === 2) && !mobiMagic) return 'palmdoc';
+  }
   return 'unknown';
+}
+
+function containerName(container: Container): PalmDetectedFormat {
+  if (container === 'mobi') return 'Mobipocket';
+  if (container === 'ereader') return 'eReader';
+  return 'PalmDOC';
 }
 
 async function tick(
@@ -144,9 +185,10 @@ async function tick(
   phase: string,
   done: number,
   total: number,
+  format?: PalmDetectedFormat,
 ) {
   if (!onProgress) return;
-  onProgress({ phase, done, total });
+  onProgress({ phase, done, total, format });
   if (done === 0 || done === total || done % 8 === 0) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
@@ -198,63 +240,90 @@ async function parseMobipocket(
   filename: string,
   container: 'mobi' | 'palmdoc',
   onProgress?: (progress: MobiProgress) => void,
+  format: PalmDetectedFormat = containerName(container),
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
   const label = labelOf(container);
-  const header = readHeader(await file.get(0), file.name || stem(filename), label);
-  if (header.encryption !== 0) {
-    throw new Error(`这本 ${label} 有加密，打不开。请先使用没有加密的文件。`);
+  let header: Header;
+  try {
+    header = readHeader(await file.get(0), file.name || stem(filename), label);
+    if (header.encryption !== 0) {
+      throw new PalmParseError('container', `这本 ${label} 有加密，打不开。请先使用没有加密的文件。`);
+    }
+  } catch (error) {
+    throw asPalmError(error, 'container');
   }
-  const opened = await openAsDictionary(file, header, label, filename, container, onProgress);
+  const opened = await openAsDictionary(file, header, label, container, onProgress, format);
   if (opened) return opened;
   if (header.boundary) {
     const alt = await boundaryHeader(file, header.boundary, header.title, label);
     if (alt) {
-      const second = await openAsDictionary(file, alt, label, filename, container, onProgress);
+      const second = await openAsDictionary(file, alt, label, container, onProgress, format);
       if (second) return second;
     }
   }
   if (header.dictionary) {
-    throw new Error(`这本 ${label} 标记是词典，但正文里没有词条，词典索引也是空的。`);
+    throw new PalmParseError('entries', `这本 ${label} 标记是词典，但正文里没有词条，词典索引也是空的。`);
   }
-  const huff = await loadHuffTable(file, header);
-  const raw = await collectBook(file, header, huff, label, onProgress);
-  return finishBook(raw, header, label);
+  try {
+    const huff = await loadHuffTable(file, header);
+    const raw = await collectBook(file, header, huff, label, onProgress, format);
+    return finishBook(raw, header, label, format);
+  } catch (error) {
+    throw asPalmError(error, 'decompress');
+  }
 }
 
 async function openAsDictionary(
   file: PalmFile,
   header: Header,
   label: string,
-  filename: string,
   container: 'mobi' | 'palmdoc',
   onProgress?: (progress: MobiProgress) => void,
+  format: PalmDetectedFormat = containerName(container),
 ): Promise<ParsedMobiDict | null> {
   if (header.encryption !== 0) return null;
   const huff = await loadHuffTable(file, header);
   if (header.orthIndex !== undefined) {
-    await tick(onProgress, '正在读取词典索引', 0, 1);
-    const hits = await readMobiDictionaryIndex(
-      (index) => file.get(index),
-      file.count,
-      header.orthIndex,
-      header.inflIndex,
-    );
+    await tick(onProgress, '正在读取词典索引', 0, 1, format);
+    let hits: IndexHit[];
+    try {
+      hits = await readMobiDictionaryIndex(
+        (index) => file.get(index),
+        file.count,
+        header.orthIndex,
+        header.inflIndex,
+      );
+    } catch (error) {
+      throw asPalmError(error, 'index');
+    }
     if (hits.length > 0) {
-      const entries = await sliceHits(file, header, huff, label, hits, onProgress);
-      if (entries.length > 0) {
-        const parsed = finishDict(entries, header, filename, container);
-        parsed.dict.notes = [...(parsed.dict.notes ?? []), '词条来自 Kindle 词典索引。'];
-        return parsed;
+      try {
+        const entries = await sliceHits(file, header, huff, label, hits, onProgress, format);
+        if (entries.length > 0) {
+          const parsed = finishDict(entries, header, container, format);
+          parsed.dict.notes = [...(parsed.dict.notes ?? []), '词条来自 Kindle 词典索引。'];
+          return parsed;
+        }
+      } catch (error) {
+        throw asPalmError(error, 'entries');
       }
     }
   }
-  const entries = await collectEntries(file, header, huff, label, onProgress);
-  return entries.length > 0 ? finishDict(entries, header, filename, container) : null;
+  try {
+    const entries = await collectEntries(file, header, huff, label, onProgress, format);
+    return entries.length > 0 ? finishDict(entries, header, container, format) : null;
+  } catch (error) {
+    throw asPalmError(error, 'entries');
+  }
 }
 
 async function loadHuffTable(file: PalmFile, header: Header): Promise<Huffdic | null> {
   if (header.compression !== HUFF_MAGIC) return null;
-  return loadHuff((index) => file.get(index), header.huffIndex, header.huffCount, file.count);
+  try {
+    return await loadHuff((index) => file.get(index), header.huffIndex, header.huffCount, file.count);
+  } catch (error) {
+    throw asPalmError(error, 'decompress');
+  }
 }
 
 async function boundaryHeader(
@@ -284,6 +353,7 @@ async function sliceHits(
   label: string,
   hits: IndexHit[],
   onProgress?: (progress: MobiProgress) => void,
+  format?: PalmDetectedFormat,
 ): Promise<DictEntry[]> {
   const spans = hits.filter((hit) => hit.end > hit.start).sort((a, b) => a.start - b.start || a.end - b.end);
   const { start, end } = textRange(file, header);
@@ -294,7 +364,7 @@ async function sliceHits(
   const entries: DictEntry[] = [];
   const total = end - start;
   for (let record = start; record < end && spanIndex < spans.length; record++) {
-    await tick(onProgress, '正在拆词条', record - start + 1, total);
+    await tick(onProgress, '正在拆词条', record - start + 1, total, format);
     buf = appendBytes(buf, decompressRecord(await file.get(record), header, huff, label));
     const bufEnd = bufAt + buf.length;
     while (spanIndex < spans.length && (spans[spanIndex]?.end ?? 0) <= bufEnd) {
@@ -343,6 +413,7 @@ async function collectEntries(
   huff: Huffdic | null,
   label: string,
   onProgress?: (progress: MobiProgress) => void,
+  format?: PalmDetectedFormat,
 ): Promise<DictEntry[]> {
   const { start, end } = textRange(file, header);
   if (end <= start) throw new Error(`这本 ${label} 里面没有正文`);
@@ -350,7 +421,7 @@ async function collectEntries(
   let pending = '';
   const total = end - start;
   for (let i = start; i < end && entries.length < MAX_HEADWORDS; i++) {
-    await tick(onProgress, '正在查找词条', i - start + 1, total);
+    await tick(onProgress, '正在查找词条', i - start + 1, total, format);
     pending += decodeMobiText(decompressRecord(await file.get(i), header, huff, label), header.encoding);
     pending = pullEntries(pending, entries);
     if (pending.length > 2_000_000) pending = pending.slice(-64);
@@ -365,13 +436,14 @@ async function collectBook(
   huff: Huffdic | null,
   label: string,
   onProgress?: (progress: MobiProgress) => void,
+  format?: PalmDetectedFormat,
 ): Promise<string> {
   const { start, end } = textRange(file, header);
   if (end <= start) throw new Error(`这本 ${label} 里面没有正文`);
   let raw = '';
   const total = end - start;
   for (let i = start; i < end; i++) {
-    await tick(onProgress, '正在读取正文', i - start + 1, total);
+    await tick(onProgress, '正在读取正文', i - start + 1, total, format);
     raw += decodeMobiText(decompressRecord(await file.get(i), header, huff, label), header.encoding);
     if (raw.length > MAX_BOOK_CONTENT_CHARS * 2) throw bookTooBig(label);
   }
@@ -384,42 +456,48 @@ function decompressRecord(
   huff: Huffdic | null,
   label: string,
 ): Uint8Array {
-  const body = stripTrailers(record, header.extraFlags);
-  if (header.compression === 1) return body;
-  if (header.compression === 2) return decompressPalmdoc(body);
-  if (header.compression === HUFF_MAGIC && huff) return huff.decompress(body);
-  throw new Error(
-    header.compression === HUFF_MAGIC
-      ? `这本 ${label} 用了 Huff/CDIC 压缩，但找不到码表`
-      : `认不出这本 ${label} 的压缩方式`,
-  );
+  try {
+    const body = stripTrailers(record, header.extraFlags);
+    if (header.compression === 1) return body;
+    if (header.compression === 2) return decompressPalmdoc(body);
+    if (header.compression === HUFF_MAGIC && huff) return huff.decompress(body);
+    throw new PalmParseError(
+      'decompress',
+      header.compression === HUFF_MAGIC
+        ? `这本 ${label} 用了 Huff/CDIC 压缩，但找不到码表`
+        : `认不出这本 ${label} 的压缩方式`,
+    );
+  } catch (error) {
+    throw asPalmError(error, 'decompress');
+  }
 }
 
 function finishDict(
   entries: DictEntry[],
   header: Header,
-  filename: string,
   container: Container,
+  detected: PalmDetectedFormat = containerName(container),
 ): ParsedMobiDict {
   const source = container === 'mobi' ? 'mobi' : 'prc';
   const notes: string[] = [];
-  const ext = extension(filename);
-  if (container === 'mobi' && (ext === 'prc' || ext === 'pdb')) {
-    notes.push('扩展名是 PRC，内容是 Kindle MOBI，已经按 MOBI 打开。');
-  }
-  if (container !== 'mobi' && (ext === 'mobi' || ext === 'azw' || ext === 'azw3')) {
-    notes.push(`扩展名是 .${ext}，内容是 ${labelOf(container)}，已经按这个格式打开。`);
-  }
   return {
     kind: 'dict',
     author: header.author,
+    detected,
     dict: packDictionary(entries, header.title, header.description, source, notes),
   };
 }
 
-function finishBook(raw: string, header: Header, label: string): ParsedMobiBook {
+function finishBook(
+  raw: string,
+  header: Header,
+  label: string,
+  detected: PalmDetectedFormat,
+): ParsedMobiBook {
   const content = htmlToMarkdown(raw);
-  if (!content.trim()) throw new Error(`这本 ${label} 里面没有可阅读的正文`);
+  if (!content.trim()) {
+    throw new PalmParseError('entries', `这本 ${label} 里面没有可阅读的正文`);
+  }
   if (content.length > MAX_BOOK_CONTENT_CHARS) throw bookTooBig(label);
   return {
     kind: 'book',
@@ -427,50 +505,62 @@ function finishBook(raw: string, header: Header, label: string): ParsedMobiBook 
     author: header.author,
     content,
     format: 'md',
+    detected,
     toc: tocFromMarkdown(content),
   };
 }
 
-function bookTooBig(label: string): Error {
+function bookTooBig(label: string): PalmParseError {
   if (label === 'MOBI') {
-    return new Error('这是一本 MOBI 正文，超过 200 万字，书架放不下。如果它其实是词典，正文里没有 idx 词条。');
+    return new PalmParseError(
+      'decompress',
+      '这是一本 MOBI 正文，超过 200 万字，书架放不下。如果它其实是词典，正文里没有 idx 词条。',
+    );
   }
-  return new Error(`这是一本 ${label}，正文超过 200 万字，书架放不下。`);
+  return new PalmParseError('decompress', `这是一本 ${label}，正文超过 200 万字，书架放不下。`);
 }
 
 async function parseEreader(
   file: PalmFile,
   filename: string,
   onProgress?: (progress: MobiProgress) => void,
+  format: PalmDetectedFormat = 'eReader',
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
-  await tick(onProgress, '正在解析 PRC', 0, 1);
   const header = await file.get(0);
-  if (header.length < 14) throw new Error('这本 PRC（eReader）的文件头不完整');
+  if (header.length < 14) throw new PalmParseError('container', '这本 eReader 的文件头不完整');
   const compression = readU16(header, 0);
   if (compression === 260 || compression === 272) {
-    throw new Error('这本 PRC（eReader）有加密，打不开。');
+    throw new PalmParseError('container', '这本 eReader 有加密，打不开。');
   }
   if (compression !== 1 && compression !== 2 && compression !== 10) {
-    throw new Error(`这本 PRC（eReader）的压缩方式 ${compression} 还不认识。`);
+    throw new PalmParseError('decompress', `这本 eReader 的压缩方式 ${compression} 还不认识。`);
   }
   let nonText = readU16(header, 12);
   if (nonText <= 1 || nonText > file.count) nonText = file.count;
   const parts: Uint8Array[] = [];
   let total = 0;
   for (let i = 1; i < nonText; i++) {
+    await tick(onProgress, '正在解压', i, nonText - 1, format);
     const record = await file.get(i);
     let plain: Uint8Array;
     if (compression === 1) plain = record;
-    else if (compression === 2) plain = decompressPalmdoc(record);
-    else {
+    else if (compression === 2) {
+      try {
+        plain = decompressPalmdoc(record);
+      } catch (error) {
+        throw asPalmError(error, 'decompress');
+      }
+    } else {
       try {
         plain = await inflateZlib(record);
       } catch {
-        throw new Error('这本 PRC（eReader）解压失败');
+        throw new PalmParseError('decompress', '这本 eReader 解压失败');
       }
     }
     total += plain.length;
-    if (total > MAX_EREADER_BYTES) throw new Error('这本 PRC（eReader）解压后超过 64 MB。');
+    if (total > MAX_EREADER_BYTES) {
+      throw new PalmParseError('decompress', '这本 eReader 解压后超过 64 MB。');
+    }
     parts.push(plain);
   }
   const text = decodeEreader(concatBytes(parts));
@@ -478,35 +568,32 @@ async function parseEreader(
   const author = pmlMeta(text, 'AUTHOR') || undefined;
   const indexed = extractPmlIndex(text);
   if (indexed.length >= 2) {
-    const notes: string[] = [];
-    const ext = extension(filename);
-    if (ext === 'mobi' || ext === 'azw' || ext === 'azw3') {
-      notes.push(`扩展名是 .${ext}，内容是 eReader PRC，已经按 PRC 打开。`);
-    }
     return {
       kind: 'dict',
       author,
-      dict: packDictionary(indexed, title, '', 'prc', notes),
+      detected: format,
+      dict: packDictionary(indexed, title, '', 'prc', []),
     };
   }
   const content = pmlToMarkdown(stripPmlMeta(text));
-  if (!content.trim()) throw new Error('这本 PRC（eReader）里面没有可阅读的正文');
-  if (content.length > MAX_BOOK_CONTENT_CHARS) throw bookTooBig('PRC（eReader）');
+  if (!content.trim()) throw new PalmParseError('entries', '这本 eReader 里面没有可阅读的正文');
+  if (content.length > MAX_BOOK_CONTENT_CHARS) throw bookTooBig('eReader');
   return {
     kind: 'book',
     title,
     author,
     content,
     format: 'md',
+    detected: format,
     toc: tocFromMarkdown(content),
   };
 }
 
 function readHeader(record: Uint8Array, fallbackTitle: string, label: string): Header {
-  if (record.length < 16) throw new Error(`这本 ${label} 的文件头不完整`);
+  if (record.length < 16) throw new PalmParseError('container', `这本 ${label} 的文件头不完整`);
   const compression = readU16(record, 0);
   if (compression !== 1 && compression !== 2 && compression !== HUFF_MAGIC) {
-    throw new Error(`认不出这本 ${label} 的压缩方式`);
+    throw new PalmParseError('decompress', `认不出这本 ${label} 的压缩方式`);
   }
   const textCount = readU16(record, 8);
   const mobiAt = findMobi(record);

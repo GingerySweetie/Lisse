@@ -217,7 +217,7 @@ test('idx entries become a dictionary, including an inflected form', async () =>
   if (parsed.kind !== 'dict') return;
   assert.deepEqual(parsed.dict.keys, ['sync', 'synced', 'system']);
   assert.equal(parsed.dict.source, 'mobi');
-  assert.match((parsed.dict.notes ?? []).join(''), /MOBI/);
+  assert.equal(parsed.detected, 'Mobipocket');
   const opened = openParsed(parsed.dict);
   const sync = await readEntries(opened, 0, 1);
   assert.match(sync[0]?.body ?? '', /使同步/);
@@ -367,18 +367,7 @@ test('an encrypted ereader prc is refused', async () => {
   await assert.rejects(() => parseMobi(file, 'drm.prc'), /加密/);
 });
 
-test('a .mobi name stays MOBI when the palm type looks like a PRC', async () => {
-  const text = utf8('x');
-  const header = bytesOf([u16(99), [0, 0], u32(text.length), u16(1), u16(4096), u32(0)]);
-  const file = pdb('牛津', 'TEXt', 'REAd', [header, text]);
-  await assert.rejects(() => parseMobi(file, '[1_16]牛津现代英汉双解词典第9版.mobi'), (error) => {
-    assert.match(error.message, /MOBI/);
-    assert.equal(error.message.includes('PRC'), false);
-    return true;
-  });
-});
-
-test('parsing reports progress instead of staying silent', async () => {
+test('parsing reports the detected format apart from the filename', async () => {
   const text = utf8('<p>Hello</p>');
   const file = pdb('Hello', 'BOOK', 'MOBI', [
     mobiRecord({
@@ -390,12 +379,14 @@ test('parsing reports progress instead of staying silent', async () => {
     text,
   ]);
   const phases = [];
-  await parseMobi(file, 'hello.mobi', (progress) => {
+  const formats = [];
+  await parseMobiBlob(new Blob([file]), 'hello.prc', (progress) => {
     phases.push(progress.phase);
+    formats.push(progress.format);
     assert.equal(typeof progress.done, 'number');
     assert.ok(progress.total >= progress.done);
   });
-  assert.ok(phases.includes('正在解析 MOBI'));
+  assert.ok(formats.includes('Mobipocket'));
   assert.ok(phases.includes('正在读取正文'));
 });
 
@@ -404,14 +395,14 @@ test('a truncated file is named from its extension', async () => {
   await assert.rejects(() => parseMobi(Uint8Array.of(1, 2, 3), 'real.prc'), /PRC/);
 });
 
-test('a mobi with an unknown compression is described as mobi', async () => {
+test('a mobi header with an unknown compression fails while decompressing', async () => {
   const file = pdb('Bad', 'BOOK', 'MOBI', [
     mobiRecord({ compression: 99, textLength: 1, textCount: 1, title: '坏' }),
     utf8('x'),
   ]);
-  await assert.rejects(() => parseMobi(file, 'bad.mobi'), (error) => {
-    assert.match(error.message, /MOBI/);
-    assert.equal(error.message.includes('PRC'), false);
+  await assert.rejects(() => parseMobiBlob(new Blob([file]), 'bad.prc'), (error) => {
+    assert.equal(error.stage, 'decompress');
+    assert.match(error.message, /压缩/);
     return true;
   });
 });
@@ -523,4 +514,103 @@ test('parseMobiBlob reads the same dictionary', async () => {
   if (parsed.kind !== 'dict') return;
   assert.equal(parsed.dict.source, 'mobi');
   assert.deepEqual(parsed.dict.keys, ['sync']);
+});
+
+async function importedRows(dict) {
+  const opened = openParsed(dict);
+  return readEntries(opened, 0, dict.keys.length);
+}
+
+test('an ereader dictionary keeps the same entries under either extension', async () => {
+  const text = utf8('\\TITLE="口袋"\\AUTHOR="理理"\\Iaardvark\\I a mammal\\p\\Isync\\I 使同步');
+  const bytes = pdb('口袋', 'PNRd', 'PPrs', [ereaderHeader(2, 2), palmdocEncode(text)]);
+  const asPrc = await parseMobiBlob(new Blob([bytes]), 'pocket.prc');
+  const asMobi = await parseMobiBlob(new Blob([bytes]), 'pocket.mobi');
+  assert.equal(asPrc.kind, 'dict');
+  assert.equal(asMobi.kind, 'dict');
+  if (asPrc.kind !== 'dict' || asMobi.kind !== 'dict') return;
+  assert.equal(asPrc.detected, 'eReader');
+  assert.equal(asMobi.detected, 'eReader');
+  const prcRows = await importedRows(asPrc.dict);
+  const mobiRows = await importedRows(asMobi.dict);
+  assert.deepEqual(
+    prcRows.map((row) => row.headword),
+    ['aardvark', 'sync'],
+  );
+  assert.deepEqual(
+    prcRows.map((row) => row.headword),
+    mobiRows.map((row) => row.headword),
+  );
+  assert.deepEqual(
+    prcRows.map((row) => row.body),
+    mobiRows.map((row) => row.body),
+  );
+  assert.match(prcRows[1]?.body ?? '', /使同步/);
+});
+
+test('a kindle index dictionary keeps the same entries under either extension', async () => {
+  const syncBody = utf8('<p>sync 使同步</p>');
+  const systemBody = utf8('<p>system 系统</p>');
+  const text = bytesOf([syncBody, systemBody]);
+  const bytes = pdb('牛津', 'BOOK', 'MOBI', [
+    mobiRecord({
+      compression: 1,
+      textLength: text.length,
+      textCount: 1,
+      title: '牛津',
+      orthIndex: 2,
+      exth: [[501, 'DICT']],
+    }),
+    text,
+    orthMeta(1, 2),
+    orthRecord([
+      { label: 'sync', start: 0, length: syncBody.length },
+      { label: 'system', start: syncBody.length, length: systemBody.length },
+    ]),
+  ]);
+  const asMobi = await parseMobiBlob(new Blob([bytes]), '[1_16]牛津.mobi');
+  const asPrc = await parseMobiBlob(new Blob([bytes]), '[1_16]牛津.prc');
+  assert.equal(asMobi.kind, 'dict');
+  assert.equal(asPrc.kind, 'dict');
+  if (asMobi.kind !== 'dict' || asPrc.kind !== 'dict') return;
+  assert.equal(asMobi.detected, 'Mobipocket');
+  assert.equal(asPrc.detected, 'Mobipocket');
+  const mobiRows = await importedRows(asMobi.dict);
+  const prcRows = await importedRows(asPrc.dict);
+  assert.deepEqual(
+    mobiRows.map((row) => [row.headword, row.body]),
+    prcRows.map((row) => [row.headword, row.body]),
+  );
+  assert.deepEqual(
+    mobiRows.map((row) => row.headword),
+    ['sync', 'system'],
+  );
+  assert.match(mobiRows[0]?.body ?? '', /使同步/);
+  assert.match(mobiRows[1]?.body ?? '', /系统/);
+});
+
+test('a palmdoc book keeps its text under either extension', async () => {
+  const text = utf8('平原上的风');
+  const header = bytesOf([u16(1), [0, 0], u32(text.length), u16(1), u16(4096), u32(0)]);
+  const bytes = pdb('平原', 'TEXt', 'REAd', [header, text]);
+  const asPrc = await parseMobiBlob(new Blob([bytes]), 'plain.prc');
+  const asMobi = await parseMobiBlob(new Blob([bytes]), 'plain.mobi');
+  assert.equal(asPrc.kind, 'book');
+  assert.equal(asMobi.kind, 'book');
+  if (asPrc.kind !== 'book' || asMobi.kind !== 'book') return;
+  assert.equal(asPrc.detected, 'PalmDOC');
+  assert.equal(asMobi.detected, 'PalmDOC');
+  assert.match(asPrc.content, /平原上的风/);
+  assert.equal(asPrc.content, asMobi.content);
+});
+
+test('type BOOK without a MOBI header is PalmDOC even when the name says mobi', async () => {
+  const text = utf8('只有正文');
+  const header = bytesOf([u16(1), [0, 0], u32(text.length), u16(1), u16(4096), u32(0)]);
+  const bytes = pdb('书', 'BOOK', 'xxxx', [header, text]);
+  const parsed = await parseMobiBlob(new Blob([bytes]), 'book.mobi');
+  assert.equal(parsed.kind, 'book');
+  if (parsed.kind !== 'book') return;
+  assert.equal(parsed.detected, 'PalmDOC');
+  assert.match(parsed.content, /只有正文/);
 });

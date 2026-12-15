@@ -189,7 +189,13 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   const [content, setContent] = useState('');
   const [format, setFormat] = useState<'txt' | 'md'>('md');
   const [parsing, setParsing] = useState(false);
-  const [parseProgress, setParseProgress] = useState<{ phase: string; pct: number } | null>(null);
+  const [parseProgress, setParseProgress] = useState<{
+    name: string;
+    format: string;
+    phase: string;
+    pct: number;
+  } | null>(null);
+  const [importFacts, setImportFacts] = useState<{ name: string; format: string }[]>([]);
   const [parseError, setParseError] = useState<string>('');
   const [dicts, setDicts] = useState<ParsedDict[]>([]);
   const [importedToc, setImportedToc] = useState<
@@ -200,25 +206,26 @@ function BookEditor({ onClose }: { onClose: () => void }) {
 
   async function handleFiles(files: File[]) {
     setParseError('');
+    setImportFacts([]);
     if (files.length === 0) return;
     const palm: File[] = [];
     const rest: File[] = [];
     for (const file of files) {
-      if (isPalmFile(file)) palm.push(file);
+      if (isPalmFile(file) || mimeSuggestsPalm(file)) palm.push(file);
       else if (isDictionaryAnchor(file)) rest.push(file);
       else if (await sniffPalm(file)) palm.push(file);
       else rest.push(file);
     }
     if (rest.some(isDictionaryAnchor) || palm.length > 0) {
       setParsing(true);
-      setParseProgress({ phase: '正在识别文件', pct: 0 });
+      setParseProgress({ name: '', format: '', phase: '正在识别文件', pct: 0 });
       await new Promise((resolve) => setTimeout(resolve, 0));
       try {
         const parsed: ParsedDict[] = [];
         const notes: string[] = [];
         if (rest.some(isDictionaryAnchor)) {
           try {
-            setParseProgress({ phase: '正在读取 MDX / StarDict', pct: 0 });
+            setParseProgress({ name: '', format: '', phase: '正在读取 MDX / StarDict', pct: 0 });
             const { prepareDictionary } = await import('../lib/dict/store');
             parsed.push(...(await prepareDictionary(rest)));
           } catch (e) {
@@ -233,28 +240,36 @@ function BookEditor({ onClose }: { onClose: () => void }) {
           toc: import('../types').TocEntry[];
         } | null = null;
         if (palm.length > 0) {
-          const { parseMobiBlob } = await import('../lib/mobi');
+          const { parseMobiBlob, PalmParseError, palmFailureStageLabel } = await import('../lib/mobi');
           for (const file of palm) {
-            const name = palmFilename(file);
-            const shown = uploadName(file).split(/[/\\]/).pop() || name;
-            setParseProgress({ phase: `正在打开 ${shown}`, pct: 0 });
+            const name = uploadName(file);
+            const shown = name.split(/[/\\]/).pop() || name;
+            setParseProgress({ name: shown, format: '', phase: '正在识别格式', pct: 0 });
             try {
               const result = await parseMobiBlob(file, name, (progress) => {
                 const pct = progress.total > 0
                   ? Math.min(99, Math.round((progress.done / progress.total) * 100))
                   : 0;
-                setParseProgress({ phase: `${progress.phase} · ${shown}`, pct });
+                setParseProgress({
+                  name: shown,
+                  format: progress.format ?? '',
+                  phase: progress.phase,
+                  pct,
+                });
               });
+              setImportFacts((current) => [...current, { name: shown, format: result.detected }]);
               if (result.kind === 'dict') {
                 parsed.push(result.dict);
                 if (!author && result.author) setAuthor(result.author);
               } else if (!book) {
                 book = result;
               } else {
-                notes.push(`「${name}」是正文，请单独再选一次。`);
+                notes.push(`「${shown}」是正文，请单独再选一次。`);
               }
             } catch (e) {
-              notes.push(`「${name}」${e instanceof Error ? e.message : String(e)}`);
+              const stage = e instanceof PalmParseError ? `${palmFailureStageLabel(e.stage)}失败：` : '';
+              const message = e instanceof Error ? e.message : String(e);
+              notes.push(`「${shown}」${stage}${message}`);
             }
           }
         }
@@ -488,13 +503,30 @@ function BookEditor({ onClose }: { onClose: () => void }) {
               </div>
               {parsing && parseProgress && (
                 <div className="mt-1">
-                  <div className="mb-1 text-xs text-ink-700">{parseProgress.phase} · {parseProgress.pct}%</div>
+                  {parseProgress.name && (
+                    <div className="text-xs text-ink-700">原文件：{parseProgress.name}</div>
+                  )}
+                  <div className="mb-1 text-xs text-ink-700">
+                    {parseProgress.format ? `识别为：${parseProgress.format}` : '正在识别格式'}
+                    {' · '}
+                    {parseProgress.phase} · {parseProgress.pct}%
+                  </div>
                   <div className="h-2 overflow-hidden rounded-full bg-lavender-100">
                     <div
                       className="h-full rounded-full bg-lavender-600 transition-[width]"
                       style={{ width: `${parseProgress.pct}%` }}
                     />
                   </div>
+                </div>
+              )}
+              {importFacts.length > 0 && (
+                <div className="mt-1 text-xs leading-relaxed text-ink-700">
+                  {importFacts.map((fact, index) => (
+                    <div key={`${fact.name}-${index}`} className="mb-1">
+                      <p>原文件：{fact.name}</p>
+                      <p>识别为：{fact.format}</p>
+                    </div>
+                  ))}
                 </div>
               )}
               {dicts.length > 0 ? (
@@ -553,12 +585,9 @@ function isPalmFile(file: File): boolean {
   return /\.(mobi|prc|pdb|azw3?)$/i.test(uploadName(file));
 }
 
-function palmFilename(file: File): string {
-  const name = uploadName(file);
-  if (/\.(mobi|prc|pdb|azw3?)$/i.test(name)) return name;
+function mimeSuggestsPalm(file: File): boolean {
   const mime = file.type.toLowerCase();
-  if (mime.includes('mobi') || mime.includes('kindle') || mime.includes('amazon')) return `${name}.mobi`;
-  return name;
+  return mime.includes('mobi') || mime.includes('kindle') || mime.includes('palm') || mime.includes('prc');
 }
 
 async function sniffPalm(file: File): Promise<boolean> {
