@@ -3,12 +3,16 @@ import type { Book, Bookmark, Conversation, TocEntry } from '../types';
 import { newId } from './id';
 import { createConversation } from './chat';
 import { assertBookContentSize, formatStorageError } from './storage-guards';
+import { dropSession } from './dict/cache';
 
 export interface NewBookInput {
   title: string;
   author?: string;
   content: string;
-  format?: 'txt' | 'md';
+  format?: 'txt' | 'md' | 'dict';
+  /** Dictionary headword count. `totalChars` stores this instead of content length. */
+  entryCount?: number;
+  dictSource?: Book['dictSource'];
   /** When the source (EPUB, etc.) already has authoritative chapter
    *  boundaries, the caller passes them in and we use them as-is
    *  instead of running regex heuristics on the body text. */
@@ -29,7 +33,8 @@ export async function createBook(input: NewBookInput): Promise<Book> {
     author: input.author?.trim() || undefined,
     content: input.content,
     format,
-    totalChars: input.content.length,
+    dictSource: input.dictSource,
+    totalChars: format === 'dict' ? (input.entryCount ?? 0) : input.content.length,
     lastPosition: 0,
     toc: input.toc ?? extractToc(input.content, format),
     createdAt: now,
@@ -47,7 +52,8 @@ export async function createBook(input: NewBookInput): Promise<Book> {
  *  priority order — md headings, 中文章节, English chapters, setext
  *  headings, numbered sections. If none match, splits the book into
  *  evenly-spaced anchor points so the user gets *some* navigation. */
-export function extractToc(content: string, _format: 'txt' | 'md'): TocEntry[] {
+export function extractToc(content: string, format: Book['format']): TocEntry[] {
+  if (format === 'dict') return [];
   // Strategy 1: markdown headings (only meaningful when format='md',
   // but we also try on txt since EPUB→md conversion sometimes leaves
   // those markers in.)
@@ -250,6 +256,7 @@ function virtualChapters(content: string): TocEntry[] {
  *  an older extractor — fewer entries than the new multi-strategy
  *  detector finds). Idempotent. */
 export async function ensureToc(book: Book): Promise<TocEntry[]> {
+  if (book.format === 'dict') return book.toc ?? [];
   const fresh = extractToc(book.content, book.format);
   const cached = book.toc ?? [];
   // Use fresh if cache is empty OR if fresh finds noticeably more.
@@ -294,12 +301,10 @@ export async function updateBookmarkNote(
 export async function deleteBook(id: string): Promise<void> {
   const book = await db.books.get(id);
   if (!book) return;
+  dropSession(id);
   await db.transaction(
     'rw',
-    db.books,
-    db.conversations,
-    db.messages,
-    db.bookmarks,
+    [db.books, db.conversations, db.messages, db.bookmarks, db.dictionaries],
     async () => {
       // Delete the linked conversation (if any) along with the book.
       if (book.conversationId) {
@@ -307,6 +312,7 @@ export async function deleteBook(id: string): Promise<void> {
         await db.conversations.delete(book.conversationId);
       }
       await db.bookmarks.where({ bookId: id }).delete();
+      await db.dictionaries.delete(id);
       await db.books.delete(id);
     },
   );

@@ -5,6 +5,7 @@ import type {
   Bill,
   Book,
   Bookmark,
+  DictionaryAsset,
   CirclePost,
   CircleReaction,
   Conversation,
@@ -46,6 +47,7 @@ class LisseDB extends Dexie {
   memoryFacts!: EntityTable<MemoryFact, 'id'>;
   writingStyles!: EntityTable<WritingStyle, 'id'>;
   books!: EntityTable<Book, 'id'>;
+  dictionaries!: EntityTable<DictionaryAsset, 'bookId'>;
   bills!: EntityTable<Bill, 'id'>;
   bookmarks!: EntityTable<Bookmark, 'id'>;
   periodEntries!: EntityTable<PeriodEntry, 'id'>;
@@ -548,6 +550,12 @@ class LisseDB extends Dexie {
     this.version(24).stores({
       messages:
         'id, conversationId, parentId, createdAt, personaId, [conversationId+createdAt], [conversationId+parentId]',
+    });
+
+    // v25: electronic dictionaries (MDX / StarDict) live beside the book row
+    // so the shelf query does not pull the dictionary file into memory.
+    this.version(25).stores({
+      dictionaries: 'bookId',
     });
 
     this.on('populate', async (tx) => {

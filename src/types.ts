@@ -494,7 +494,9 @@ export interface Book {
   title: string;
   author?: string;
   content: string;
-  format: 'txt' | 'md';
+  format: 'txt' | 'md' | 'dict';
+  /** Which container produced a dictionary book. */
+  dictSource?: 'mdx' | 'stardict';
   /** Cached length of content in characters, for progress / scrubber. */
   totalChars: number;
   /** Linked conversation where comments live. Set on first comment. */
@@ -505,6 +507,27 @@ export interface Book {
   toc?: TocEntry[];
   createdAt: number;
   updatedAt: number;
+}
+
+/** Headword index and compressed body for a dictionary on the shelf.
+ *  Kept off `Book` so the shelf list does not load the file. */
+export interface DictionaryAsset {
+  bookId: string;
+  source: 'mdx' | 'stardict';
+  encoding: string;
+  textFormat: 'html' | 'text';
+  sameType?: string;
+  keys: ArrayBuffer;
+  offsets: ArrayBuffer;
+  sizes: ArrayBuffer;
+  blocks: {
+    fileOffset: number;
+    compSize: number;
+    decompSize: number;
+    decompStart: number;
+  }[];
+  body: Blob;
+  entryCount: number;
 }
 
 export interface TocEntry {
