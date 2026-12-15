@@ -7,11 +7,20 @@ function sectionOf(title: string): '序' | '正文' | '附录' {
   return '正文';
 }
 
+// This OALD9 conversion indexes its reference volume before its numbered
+// headwords. Match both ends of that layout so other editions keep their order.
+function oaldReferenceEnd(keys: string[]): number {
+  if (keys[0] !== 'More About | gender' || keys[1] !== 'More About | lawyers') return 0;
+  const end = keys.indexOf('Reduplicative words') + 1;
+  return end > 0 && keys[end] === '007' && keys[end + 1] === '1040 form' ? end : 0;
+}
+
 export function dictionarySections(source: OpenDictionary) {
   const groups: Record<'序' | '正文' | '附录', number[]> = { 序: [], 正文: [], 附录: [] };
+  const referenceEnd = oaldReferenceEnd(source.keys);
   source.keys.forEach((key, index) => {
     const heading = key.trim();
-    groups[sectionOf(heading)].push(index);
+    groups[index < referenceEnd ? '附录' : sectionOf(heading)].push(index);
   });
   return Object.entries(groups).filter(([, ids]) => ids.length).map(([name, ids]) => {
     if (name === '正文') {
