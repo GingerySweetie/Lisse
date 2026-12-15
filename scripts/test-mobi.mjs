@@ -367,6 +367,38 @@ test('an encrypted ereader prc is refused', async () => {
   await assert.rejects(() => parseMobi(file, 'drm.prc'), /加密/);
 });
 
+test('a .mobi name stays MOBI when the palm type looks like a PRC', async () => {
+  const text = utf8('x');
+  const header = bytesOf([u16(99), [0, 0], u32(text.length), u16(1), u16(4096), u32(0)]);
+  const file = pdb('牛津', 'TEXt', 'REAd', [header, text]);
+  await assert.rejects(() => parseMobi(file, '[1_16]牛津现代英汉双解词典第9版.mobi'), (error) => {
+    assert.match(error.message, /MOBI/);
+    assert.equal(error.message.includes('PRC'), false);
+    return true;
+  });
+});
+
+test('parsing reports progress instead of staying silent', async () => {
+  const text = utf8('<p>Hello</p>');
+  const file = pdb('Hello', 'BOOK', 'MOBI', [
+    mobiRecord({
+      compression: 1,
+      textLength: text.length,
+      textCount: 1,
+      title: 'Hello',
+    }),
+    text,
+  ]);
+  const phases = [];
+  await parseMobi(file, 'hello.mobi', (progress) => {
+    phases.push(progress.phase);
+    assert.equal(typeof progress.done, 'number');
+    assert.ok(progress.total >= progress.done);
+  });
+  assert.ok(phases.includes('正在解析 MOBI'));
+  assert.ok(phases.includes('正在读取正文'));
+});
+
 test('a truncated file is named from its extension', async () => {
   await assert.rejects(() => parseMobi(Uint8Array.of(1, 2, 3), 'oxford.mobi'), /MOBI/);
   await assert.rejects(() => parseMobi(Uint8Array.of(1, 2, 3), 'real.prc'), /PRC/);
