@@ -221,9 +221,11 @@ export async function readEntries(
   for (let index = from; index < to; index++) {
     const bytes = await recordBytes(dict, index);
     const decoded =
-      dict.source === 'stardict'
-        ? decodeStarDict(bytes, dict.sameType)
-        : decodeMdx(bytes, dict.encoding, dict.textFormat);
+      dict.source === 'mobi'
+        ? { kind: 'html' as const, body: decodeText(bytes, 'utf-8') }
+        : dict.source === 'stardict'
+          ? decodeStarDict(bytes, dict.sameType)
+          : decodeMdx(bytes, dict.encoding, dict.textFormat);
     out.push({
       index,
       headword: dict.keys[index] ?? '',

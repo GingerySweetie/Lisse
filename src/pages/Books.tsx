@@ -14,7 +14,7 @@ import {
 import { db } from '../db';
 import { createBook, deleteBook } from '../lib/books';
 import { relativeTime } from '../lib/format';
-import type { ParsedDict } from '../lib/dict/types';
+import { dictSourceLabel, type ParsedDict } from '../lib/dict/types';
 
 export default function BooksPage() {
   const books = useLiveQuery(
@@ -106,8 +106,8 @@ export default function BooksPage() {
           {books && books.length === 0 && (
             <div className="rounded-2xl border border-dashed border-lavender-300 bg-white/50 p-10 text-center text-sm text-ink-500">
               还没有书喵。<br />
-              点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF，
-              或导入电子词典（MDX、StarDict）。也可以先放一本示例书或示例词典。
+              点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF · MOBI · PRC，
+              或导入电子词典（MDX、StarDict，带词条的 MOBI/PRC 也会当词典打开）。也可以先放一本示例书或示例词典。
             </div>
           )}
 
@@ -144,7 +144,7 @@ export default function BooksPage() {
                       {b.author ? `${b.author} · ` : ''}
                       {b.format === 'dict' ? (
                         <>
-                          词典 · {b.dictSource === 'stardict' ? 'StarDict' : 'MDX'} ·{' '}
+                          词典 · {dictSourceLabel(b.dictSource)} ·{' '}
                           {fmtThousands(b.totalChars)} 条 ·{' '}
                           {b.lastPosition
                             ? `翻到第 ${fmtThousands(b.lastPosition + 1)} 条`
@@ -219,6 +219,32 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     setDictPrep(null);
     const file = files[0]!;
     const name = file.name.toLowerCase();
+    if (name.endsWith('.mobi') || name.endsWith('.prc') || name.endsWith('.azw')) {
+      setParsing(true);
+      try {
+        const { parseMobi } = await import('../lib/mobi');
+        const parsed = parseMobi(new Uint8Array(await file.arrayBuffer()), file.name);
+        if (parsed.kind === 'dict') {
+          setDictPrep(parsed.dict);
+          setContent('');
+          setImportedToc(undefined);
+          if (!title) setTitle(parsed.dict.title);
+          if (!author && parsed.author) setAuthor(parsed.author);
+        } else {
+          setContent(parsed.content);
+          setFormat(parsed.format);
+          setImportedToc(parsed.toc);
+          if (!title) setTitle(parsed.title);
+          if (!author && parsed.author) setAuthor(parsed.author);
+        }
+      } catch (e) {
+        setDictPrep(null);
+        setParseError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setParsing(false);
+      }
+      return;
+    }
     // EPUB: parse via jszip + OPF spine → markdown + spine-derived TOC.
     if (name.endsWith('.epub')) {
       setParsing(true);
@@ -348,7 +374,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
             </label>
             <div className="flex flex-col gap-1">
               <span className="text-xs font-medium text-ink-500">
-                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF · 电子词典）
+                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF · MOBI · PRC · 电子词典）
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-lavender-200 bg-lavender-50 px-3 py-1.5 text-xs text-ink-700 transition hover:bg-lavender-100">
@@ -357,7 +383,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                     ref={fileRef}
                     type="file"
                     multiple
-                    accept=".txt,.md,.markdown,.epub,.pdf,.mdx,.zip,.ifo,.idx,.dict,.gz,.dz,text/plain,text/markdown,application/epub+zip,application/pdf,application/zip"
+                    accept=".txt,.md,.markdown,.epub,.pdf,.mobi,.prc,.azw,.mdx,.zip,.ifo,.idx,.dict,.gz,.dz,text/plain,text/markdown,application/epub+zip,application/pdf,application/zip,application/x-mobipocket-ebook"
                     className="hidden"
                     disabled={parsing}
                     onChange={(e) => {
@@ -369,7 +395,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                 </label>
                 {dictPrep && (
                   <span className="text-xs text-ink-500">
-                    {dictPrep.source === 'stardict' ? 'StarDict' : 'MDX'} ·{' '}
+                    {dictSourceLabel(dictPrep.source)} ·{' '}
                     {fmtThousands(dictPrep.keys.length)} 条 · 可查词、按页翻、按字母厚度跳
                   </span>
                 )}
@@ -385,7 +411,9 @@ function BookEditor({ onClose }: { onClose: () => void }) {
               {dictPrep ? (
                 <p className="mt-1 rounded-lg bg-lavender-50 px-3 py-2 text-xs leading-relaxed text-ink-500">
                   这本会按词典打开：单独查词时给出完整释义，也可以逐页翻。字母条的宽窄是词条数量，点开 S，末段就是 SY 这种第二字母。
-                  图片和发音如果在单独的 .mdd 里，这一版先不显示。
+                  {dictPrep.source === 'mobi'
+                    ? '图片不显示。带 Kindle DRM 的文件会拒绝打开。'
+                    : '图片和发音如果在单独的 .mdd 里，这一版先不显示。'}
                 </p>
               ) : (
                 <textarea

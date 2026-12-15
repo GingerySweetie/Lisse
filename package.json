@@ -36,7 +36,8 @@
     "test:data-sentinel": "node --experimental-strip-types --test scripts/test-data-sentinel.mjs",
     "test:cycle": "node --experimental-strip-types --test scripts/test-cycle.mjs",
     "test:billing-shimmer": "node --experimental-strip-types --test scripts/test-billing-shimmer.mjs",
-    "test:dictionary": "node --experimental-strip-types --test scripts/test-dictionary.mjs"
+    "test:dictionary": "node --experimental-strip-types --test scripts/test-dictionary.mjs",
+    "test:mobi": "node --experimental-strip-types --test scripts/test-mobi.mjs"
   },
   "dependencies": {
     "@capacitor/app": "8.1.0",
