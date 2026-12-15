@@ -1,4 +1,4 @@
-import { concatBytes, readU32, utf8 } from './dict/bytes.ts';
+import { concatBytes, copyArrayBuffer, readU32, utf8 } from './dict/bytes.ts';
 import type { ParsedDict } from './dict/types.ts';
 import { assertBookContentSize } from './storage-guards.ts';
 import type { TocEntry } from '../types';
@@ -9,7 +9,7 @@ import type { TocEntry } from '../types';
  * anything else becomes a markdown book. DRM is refused.
  */
 
-const MAX_RAW_BYTES = 48 * 1024 * 1024;
+const MAX_RAW_BYTES = 256 * 1024 * 1024;
 const MAX_RECORD_BYTES = 4 * 1024 * 1024;
 const MAX_HEADWORDS = 2_000_000;
 const HUFF_MAGIC = 17480;
@@ -132,7 +132,9 @@ function decompressText(records: Uint8Array[], header: Header): Uint8Array {
             : null;
     if (!plain) throw new Error('这本用了 Huff/CDIC 压缩，但找不到码表');
     total += plain.length;
-    if (total > MAX_RAW_BYTES) throw new Error('这本太大了');
+    if (total > MAX_RAW_BYTES) {
+      throw new Error('这本解压后超过 256 MB，打不开。词典请改用 MDX 或 StarDict。');
+    }
     parts.push(plain);
   }
   return concatBytes(parts);
@@ -283,7 +285,7 @@ function packDictionary(entries: DictEntry[], title: string, description: string
     offsets: Uint32Array.from(offsets),
     sizes: Uint32Array.from(sizes),
     blocks: [],
-    body: concatBytes(chunks),
+    body: new Blob([copyArrayBuffer(concatBytes(chunks))]),
   };
 }
 

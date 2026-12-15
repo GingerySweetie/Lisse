@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
   ChevronLeft,
+  FolderOpen,
   Library,
   MessageCircle,
   Plus,
@@ -107,7 +108,7 @@ export default function BooksPage() {
             <div className="rounded-2xl border border-dashed border-lavender-300 bg-white/50 p-10 text-center text-sm text-ink-500">
               还没有书喵。<br />
               点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF · MOBI · PRC，
-              或导入电子词典（MDX、StarDict，带词条的 MOBI/PRC 也会当词典打开）。也可以先放一本示例书或示例词典。
+              或导入电子词典（MDX、StarDict，也可以直接选整个文件夹）。带词条的 MOBI/PRC 也会当词典打开。也可以先放一本示例书或示例词典。
             </div>
           )}
 
@@ -189,7 +190,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   const [format, setFormat] = useState<'txt' | 'md'>('md');
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string>('');
-  const [dictPrep, setDictPrep] = useState<ParsedDict | null>(null);
+  const [dicts, setDicts] = useState<ParsedDict[]>([]);
   const [importedToc, setImportedToc] = useState<
     import('../types').TocEntry[] | undefined
   >(undefined);
@@ -199,24 +200,24 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   async function handleFiles(files: File[]) {
     setParseError('');
     if (files.length === 0) return;
-    if (files.some(isDictionaryFile)) {
+    if (files.some(isDictionaryAnchor)) {
       setParsing(true);
       try {
         const { prepareDictionary } = await import('../lib/dict/store');
-        const parsed = await prepareDictionary(files.filter(isDictionaryFile));
-        setDictPrep(parsed);
+        const parsed = await prepareDictionary(files);
+        setDicts(parsed);
         setContent('');
         setImportedToc(undefined);
-        if (!title) setTitle(parsed.title);
+        if (!title && parsed.length === 1) setTitle(parsed[0]?.title ?? '');
       } catch (e) {
-        setDictPrep(null);
+        setDicts([]);
         setParseError(e instanceof Error ? e.message : String(e));
       } finally {
         setParsing(false);
       }
       return;
     }
-    setDictPrep(null);
+    setDicts([]);
     const file = files[0]!;
     const name = file.name.toLowerCase();
     if (name.endsWith('.mobi') || name.endsWith('.prc') || name.endsWith('.azw')) {
@@ -225,7 +226,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
         const { parseMobi } = await import('../lib/mobi');
         const parsed = parseMobi(new Uint8Array(await file.arrayBuffer()), file.name);
         if (parsed.kind === 'dict') {
-          setDictPrep(parsed.dict);
+          setDicts([parsed.dict]);
           setContent('');
           setImportedToc(undefined);
           if (!title) setTitle(parsed.dict.title);
@@ -238,7 +239,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
           if (!author && parsed.author) setAuthor(parsed.author);
         }
       } catch (e) {
-        setDictPrep(null);
+        setDicts([]);
         setParseError(e instanceof Error ? e.message : String(e));
       } finally {
         setParsing(false);
@@ -291,20 +292,24 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   }
 
   async function handleSave() {
-    if (dictPrep) {
-      if (!title.trim()) {
+    if (dicts.length > 0) {
+      if (dicts.length === 1 && !title.trim()) {
         alert('标题不能空');
         return;
       }
       try {
         const { createDictionaryBook } = await import('../lib/dict/store');
-        const book = await createDictionaryBook({
-          title,
-          author,
-          parsed: dictPrep,
-        });
+        let firstId = '';
+        for (const parsed of dicts) {
+          const book = await createDictionaryBook({
+            title: dicts.length === 1 ? title : parsed.title,
+            author,
+            parsed,
+          });
+          if (!firstId) firstId = book.id;
+        }
         onClose();
-        navigate(`/read/${book.id}`);
+        navigate(`/read/${firstId}`);
       } catch (err) {
         const { formatStorageError } = await import('../lib/storage-guards');
         alert(formatStorageError(err));
@@ -383,7 +388,6 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                     ref={fileRef}
                     type="file"
                     multiple
-                    accept=".txt,.md,.markdown,.epub,.pdf,.mobi,.prc,.azw,.mdx,.zip,.ifo,.idx,.dict,.gz,.dz,text/plain,text/markdown,application/epub+zip,application/pdf,application/zip,application/x-mobipocket-ebook"
                     className="hidden"
                     disabled={parsing}
                     onChange={(e) => {
@@ -393,10 +397,38 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                     }}
                   />
                 </label>
-                {dictPrep && (
+                <button
+                  type="button"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-lavender-200 bg-lavender-50 px-3 py-1.5 text-xs text-ink-700 transition hover:bg-lavender-100 disabled:opacity-50"
+                  disabled={parsing}
+                  onClick={() => {
+                    const el = document.createElement('input');
+                    el.type = 'file';
+                    el.multiple = true;
+                    el.setAttribute('webkitdirectory', '');
+                    el.setAttribute('directory', '');
+                    el.onchange = () => {
+                      const picked = el.files ? [...el.files] : [];
+                      if (picked.length) void handleFiles(picked);
+                    };
+                    el.click();
+                  }}
+                >
+                  <FolderOpen size={13} /> 选文件夹
+                </button>
+                {dicts.length === 1 && dicts[0] && (
                   <span className="text-xs text-ink-500">
-                    {dictSourceLabel(dictPrep.source)} ·{' '}
-                    {fmtThousands(dictPrep.keys.length)} 条 · 可查词、按页翻、按字母厚度跳
+                    {dictSourceLabel(dicts[0].source)} ·{' '}
+                    {fmtThousands(dicts[0].keys.length)} 条
+                    {dicts[0].resources
+                      ? ` · 资源 ${fmtThousands(dicts[0].resources.keys.length)}`
+                      : ''}{' '}
+                    · 可查词、按页翻、按字母厚度跳
+                  </span>
+                )}
+                {dicts.length > 1 && (
+                  <span className="text-xs text-ink-500">
+                    文件夹里有 {dicts.length} 本词典，会一起加入书架
                   </span>
                 )}
                 {content && (
@@ -408,13 +440,21 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   <span className="text-xs text-rose-500">{parseError}</span>
                 )}
               </div>
-              {dictPrep ? (
-                <p className="mt-1 rounded-lg bg-lavender-50 px-3 py-2 text-xs leading-relaxed text-ink-500">
-                  这本会按词典打开：单独查词时给出完整释义，也可以逐页翻。字母条的宽窄是词条数量，点开 S，末段就是 SY 这种第二字母。
-                  {dictPrep.source === 'mobi'
-                    ? '图片不显示。带 Kindle DRM 的文件会拒绝打开。'
-                    : '图片和发音如果在单独的 .mdd 里，这一版先不显示。'}
-                </p>
+              {dicts.length > 0 ? (
+                <div className="mt-1 rounded-lg bg-lavender-50 px-3 py-2 text-xs leading-relaxed text-ink-500">
+                  <p>
+                    {dicts.length > 1 ? '这些会' : '这本会'}
+                    按词典打开：单独查词时给出完整释义，也可以逐页翻。字母条的宽窄是词条数量，点开 S，末段就是 SY 这种第二字母。
+                    {dicts.some((dict) => dict.source === 'mobi')
+                      ? ' 图片不显示。带 Kindle DRM 的文件会拒绝打开。'
+                      : ' 同一个文件夹里的 .mdd、.css、.idx、.dict.dz 会一起读。'}
+                  </p>
+                  {dicts.flatMap((dict) => dict.notes ?? []).map((note) => (
+                    <p key={note} className="mt-1">
+                      {note}
+                    </p>
+                  ))}
+                </div>
               ) : (
                 <textarea
                   value={content}
@@ -448,17 +488,20 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   );
 }
 
-function isDictionaryFile(file: File): boolean {
-  const name = file.name.toLowerCase();
+function isDictionaryAnchor(file: File): boolean {
+  const name = (file.webkitRelativePath || file.name).toLowerCase();
   return (
     name.endsWith('.mdx') ||
+    name.endsWith('.mdd') ||
     name.endsWith('.zip') ||
     name.endsWith('.ifo') ||
     name.endsWith('.idx') ||
     name.endsWith('.idx.gz') ||
+    name.endsWith('.idx.dz') ||
     name.endsWith('.dict') ||
     name.endsWith('.dict.dz') ||
     name.endsWith('.dict.gz') ||
+    name.endsWith('.syn') ||
     name.endsWith('.dz') ||
     name.endsWith('.gz')
   );

@@ -174,7 +174,22 @@ export function memorySource(bytes: Uint8Array): ByteSource {
 export function blobSource(blob: Blob): ByteSource {
   return {
     async slice(start: number, end: number) {
-      return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+      return readBlob(blob, start, end);
     },
   };
+}
+
+export async function readBlob(blob: Blob, start: number, end: number): Promise<Uint8Array> {
+  const from = Math.max(0, Math.min(start, blob.size));
+  const to = Math.max(from, Math.min(end, blob.size));
+  return new Uint8Array(await blob.slice(from, to).arrayBuffer());
+}
+
+export async function gunzipBlob(blob: Blob): Promise<Blob> {
+  try {
+    const stream = blob.stream().pipeThrough(new DecompressionStream('gzip'));
+    return await new Response(stream).blob();
+  } catch {
+    throw new Error('gzip 解压失败');
+  }
 }

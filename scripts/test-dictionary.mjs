@@ -6,12 +6,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import JSZip from 'jszip';
 import { bandAt, findEntry, pageStartFor } from '../src/lib/dict/bands.ts';
-import { parseDictionaryParts } from '../src/lib/dict/container.ts';
+import { parseAllDictionaryParts, parseDictionaryParts } from '../src/lib/dict/container.ts';
 import { lookupWordFromHref } from '../src/lib/dict/html.ts';
+import { dictionaryTooBigMessage, MAX_DICTIONARY_BYTES } from '../src/lib/dict/limits.ts';
+import { embedLocalMedia } from '../src/lib/dict/media.ts';
+import { loadResource, openParsed, readEntries } from '../src/lib/dict/record.ts';
 import { decompressLzo1x } from '../src/lib/dict/lzo.ts';
 import { buildMdx, buildSampleMdx } from '../src/lib/dict/mdx-build.ts';
 import { parseMdx } from '../src/lib/dict/mdx.ts';
-import { openParsed, readEntries } from '../src/lib/dict/record.ts';
 import { fastDecrypt, fastEncrypt, ripemd128, toHex } from '../src/lib/dict/ripemd.ts';
 
 const text = new TextEncoder();
@@ -212,3 +214,119 @@ async function gzipBytes(bytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
+
+function le16(value) {
+  return Uint8Array.of(value & 0xff, (value >> 8) & 0xff);
+}
+
+async function deflateRaw(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Real dictzip: gzip extra field 'RA' plus independent raw-deflate chunks. */
+async function buildDictzip(raw, chunkLength) {
+  const chunks = [];
+  const sizes = [];
+  for (let i = 0; i < raw.length; i += chunkLength) {
+    const part = raw.subarray(i, Math.min(raw.length, i + chunkLength));
+    const zipped = await deflateRaw(part);
+    assert.ok(zipped.length <= 0xffff);
+    chunks.push(zipped);
+    sizes.push(zipped.length);
+  }
+  const subLen = 6 + sizes.length * 2;
+  const extra = new Uint8Array(4 + subLen);
+  extra[0] = 0x52;
+  extra[1] = 0x41;
+  extra.set(le16(subLen), 2);
+  extra.set(le16(1), 4);
+  extra.set(le16(chunkLength), 6);
+  extra.set(le16(sizes.length), 8);
+  sizes.forEach((size, index) => extra.set(le16(size), 10 + index * 2));
+  const header = new Uint8Array(12 + extra.length);
+  header.set([0x1f, 0x8b, 8, 0x04, 0, 0, 0, 0, 0, 255]);
+  header.set(le16(extra.length), 10);
+  header.set(extra, 12);
+  return concat([header, ...chunks]);
+}
+
+test('a folder keeps companion files, and a missing one says which', async () => {
+  const built = buildStarDict(STAR_ENTRIES);
+  const dz = await buildDictzip(built.dict, 24);
+  assert.ok(dz.length < built.dict.length || dz[0] === 0x1f);
+  const parsed = await parseDictionaryParts([
+    { name: '牛津/牛津.ifo', data: utf8(built.ifo) },
+    { name: '牛津/牛津.idx.dz', data: await buildDictzip(built.idx, 32) },
+    { name: '牛津/牛津.dict.dz', data: dz },
+    { name: '别的/readme.txt', data: utf8('ignore me') },
+  ]);
+  assert.equal(parsed.title, 'Sample Star');
+  const nav = openParsed(parsed);
+  const sync = await readEntries(nav, findEntry(nav, 'sync').index, 1);
+  assert.match(sync[0].body, /使同步/);
+
+  await assert.rejects(
+    () =>
+      parseDictionaryParts([
+        { name: '牛津/牛津.ifo', data: utf8(built.ifo) },
+        { name: '牛津/牛津.idx', data: built.idx },
+      ]),
+    /还缺配套的/,
+  );
+});
+
+test('two dictionaries in one folder stay separate', async () => {
+  const first = buildStarDict(STAR_ENTRIES);
+  const second = buildStarDict([['zeta', '<p>最后</p>']]);
+  const all = await parseAllDictionaryParts([
+    { name: 'one/one.ifo', data: utf8(first.ifo) },
+    { name: 'one/one.idx', data: first.idx },
+    { name: 'one/one.dict', data: first.dict },
+    { name: 'two/two.ifo', data: utf8(second.ifo) },
+    { name: 'two/two.idx', data: second.idx },
+    { name: 'two/two.dict', data: second.dict },
+  ]);
+  assert.equal(all.length, 2);
+  assert.deepEqual(all.map((dict) => dict.keys.length).sort(), [1, 3]);
+});
+
+test('sibling mdd and css are read with the mdx', async () => {
+  const mdx = await buildMdx({
+    title: 'With media',
+    entries: [{ key: 'sync', definition: '<p>使同步</p><img src="file://pic.png"><a href="sound://say.mp3">听</a>' }],
+  });
+  const mdd = await buildMdx({
+    title: 'media',
+    entries: [
+      { key: '\\pic.png', definition: 'PNGDATA' },
+      { key: 'say.mp3', definition: 'MP3DATA' },
+    ],
+  });
+  const parsed = await parseDictionaryParts([
+    { name: '牛津/牛津.mdx', data: mdx },
+    { name: '牛津/牛津.mdd', data: mdd },
+    { name: '牛津/牛津.css', data: utf8('@import "x.css"; .w { color: red }') },
+  ]);
+  assert.match(parsed.stylesheet ?? '', /\.w/);
+  assert.doesNotMatch(parsed.stylesheet ?? '', /@import/);
+  assert.equal(parsed.resources?.keys.length, 2);
+  const nav = openParsed(parsed);
+  const entry = await readEntries(nav, 0, 1);
+  const embedded = await embedLocalMedia(entry[0].body, (ref) => loadResource(nav, ref));
+  assert.match(embedded.html, /blob:/);
+  assert.match(embedded.html, /<img/i);
+  assert.match(embedded.html, /<audio/i);
+  const picture = await loadResource(nav, 'pic.png');
+  assert.equal(await picture.text(), 'PNGDATA');
+
+  const huge = new Blob(['x']);
+  Object.defineProperty(huge, 'size', { value: MAX_DICTIONARY_BYTES + 1 });
+  const skipped = await parseDictionaryParts([
+    { name: '牛津.mdx', data: mdx },
+    { name: '牛津.mdd', blob: huge },
+  ]);
+  assert.equal(skipped.resources, undefined);
+  assert.match(skipped.notes?.join('\n') ?? '', /没带上/);
+  assert.match(dictionaryTooBigMessage('牛津.mdx', MAX_DICTIONARY_BYTES + 1), /2 GB/);
+});

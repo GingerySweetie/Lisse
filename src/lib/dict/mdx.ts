@@ -1,5 +1,6 @@
-import { decodeText, inflateZlib, readU32, readU64 } from './bytes.ts';
+import { copyArrayBuffer, decodeText, inflateZlib, readBlob, readU32, readU64 } from './bytes.ts';
 import { decompressLzo1x } from './lzo.ts';
+import { dictionaryTooBigMessage, MAX_DICTIONARY_BYTES } from './limits.ts';
 import { fastDecrypt, indexCipherKey } from './ripemd.ts';
 import type { ParsedDict, RecordBlock } from './types.ts';
 
@@ -10,42 +11,36 @@ interface BlockMeta {
   decompSize: number;
 }
 
-class Reader {
-  pos: number;
-  private buf: Uint8Array;
-  constructor(buf: Uint8Array, pos = 0) {
-    this.buf = buf;
-    this.pos = pos;
+class BlobReader {
+  pos = 0;
+  private blob: Blob;
+  constructor(blob: Blob) {
+    this.blob = blob;
   }
 
-  private need(n: number) {
-    if (this.pos + n > this.buf.length) throw new Error('词典文件不完整');
-  }
-
-  u32(): number {
-    this.need(4);
-    const value = readU32(this.buf, this.pos);
-    this.pos += 4;
-    return value;
-  }
-
-  num(wide: boolean): number {
-    if (!wide) return this.u32();
-    this.need(8);
-    const value = readU64(this.buf, this.pos);
-    this.pos += 8;
-    return value;
-  }
-
-  take(n: number): Uint8Array {
-    this.need(n);
-    const slice = this.buf.subarray(this.pos, this.pos + n);
+  private async read(n: number): Promise<Uint8Array> {
+    if (this.pos + n > this.blob.size) throw new Error('词典文件不完整');
+    const bytes = await readBlob(this.blob, this.pos, this.pos + n);
     this.pos += n;
-    return slice;
+    return bytes;
   }
 
-  skip(n: number) {
-    this.take(n);
+  async u32(): Promise<number> {
+    return readU32(await this.read(4), 0);
+  }
+
+  async num(wide: boolean): Promise<number> {
+    if (!wide) return this.u32();
+    return readU64(await this.read(8), 0);
+  }
+
+  async take(n: number): Promise<Uint8Array> {
+    return this.read(n);
+  }
+
+  async skip(n: number) {
+    if (this.pos + n > this.blob.size) throw new Error('词典文件不完整');
+    this.pos += n;
   }
 }
 
@@ -241,16 +236,24 @@ function parseKeyBlock(
 /**
  * Read an MDX dictionary (engine 1.2, 2.0, and 3.x with the 2.0 body).
  * Record text stays compressed; only the headword index is expanded.
+ * The returned body is the original blob, so a large file is not copied.
  */
 export async function parseMdx(bytes: Uint8Array): Promise<ParsedDict> {
-  if (bytes.length < 16) throw new Error('不是有效的 MDX 文件');
-  const reader = new Reader(bytes);
-  const headerLen = reader.u32();
-  if (headerLen < 8 || headerLen > bytes.length - 8) {
+  return parseMdxBlob(new Blob([copyArrayBuffer(bytes)]));
+}
+
+export async function parseMdxBlob(blob: Blob): Promise<ParsedDict> {
+  if (blob.size < 16) throw new Error('不是有效的 MDX 文件');
+  if (blob.size > MAX_DICTIONARY_BYTES) {
+    throw new Error(dictionaryTooBigMessage('词典', blob.size));
+  }
+  const reader = new BlobReader(blob);
+  const headerLen = await reader.u32();
+  if (headerLen < 8 || headerLen > blob.size - 8) {
     throw new Error('不是有效的 MDX 文件');
   }
-  const headerBytes = reader.take(headerLen);
-  reader.skip(4);
+  const headerBytes = await reader.take(headerLen);
+  await reader.skip(4);
   const header = decodeHeader(headerBytes);
   const version = Number.parseFloat(
     headerAttr(header, 'GeneratedByEngineVersion') ?? '2.0',
@@ -269,17 +272,17 @@ export async function parseMdx(bytes: Uint8Array): Promise<ParsedDict> {
     );
   }
   const wide = !Number.isFinite(version) || version >= 2;
-  const numBlocks = reader.num(wide);
-  const numEntries = reader.num(wide);
+  const numBlocks = await reader.num(wide);
+  const numEntries = await reader.num(wide);
   if (numEntries > MAX_ENTRIES) {
     throw new Error('这本词典的词条太多了（超过 200 万）');
   }
-  if (wide) reader.num(true);
-  const keyIndexCompLen = reader.num(wide);
-  const keyBlocksLen = reader.num(wide);
-  if (wide) reader.skip(4);
+  if (wide) await reader.num(true);
+  const keyIndexCompLen = await reader.num(wide);
+  const keyBlocksLen = await reader.num(wide);
+  if (wide) await reader.skip(4);
   const keyIndex = await decodeCompressed(
-    reader.take(keyIndexCompLen),
+    await reader.take(keyIndexCompLen),
     0,
     (encrypted & 2) !== 0,
   );
@@ -289,7 +292,7 @@ export async function parseMdx(bytes: Uint8Array): Promise<ParsedDict> {
   if (numBlocks > 0 && metas.length !== numBlocks) {
     throw new Error('词头索引的块数对不上');
   }
-  const keyRegion = reader.take(keyBlocksLen);
+  const keyRegion = await reader.take(keyBlocksLen);
   let cursor = 0;
   const keys: string[] = [];
   const offsetList: number[] = [];
@@ -310,11 +313,11 @@ export async function parseMdx(bytes: Uint8Array): Promise<ParsedDict> {
   }
   if (keys.length === 0) throw new Error('这本词典里没有词条');
 
-  const recordBlocks = reader.num(wide);
-  reader.num(wide);
-  const indexLen = reader.num(wide);
-  reader.num(wide);
-  const info = reader.take(indexLen);
+  const recordBlocks = await reader.num(wide);
+  await reader.num(wide);
+  const indexLen = await reader.num(wide);
+  await reader.num(wide);
+  const info = await reader.take(indexLen);
   const blocks: RecordBlock[] = [];
   let infoPos = 0;
   let fileOffset = reader.pos;
@@ -356,6 +359,6 @@ export async function parseMdx(bytes: Uint8Array): Promise<ParsedDict> {
     offsets,
     sizes,
     blocks,
-    body: bytes,
+    body: blob,
   };
 }
