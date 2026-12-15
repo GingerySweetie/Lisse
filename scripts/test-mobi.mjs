@@ -446,7 +446,7 @@ function orthRecord(entries) {
   const offsets = [];
   for (const entry of entries) {
     offsets.push(body.length);
-    const label = utf8(entry.label);
+    const label = entry.labelBytes ?? utf8(entry.label);
     body.push(label.length, ...label, 0x03, ...mobiVarint(entry.start), ...mobiVarint(entry.length));
   }
   const headerSize = 0x20;
@@ -460,6 +460,25 @@ function orthRecord(entries) {
   header.set(u32(entries.length), 0x18);
   return bytesOf([header, Uint8Array.from(body), Uint8Array.from(idxt)]);
 }
+
+test('an ORDT index resolves headwords independently of entry HTML', async () => {
+  const body = utf8('<p>同时发生</p>');
+  const meta = orthMeta(1, 1);
+  meta.set(u32(65002), 0x1c);
+  meta.set(u32(4), 0xa8);
+  meta.set(u32(meta.length), 0xb0);
+  const table = bytesOf([ascii('ORDT'), ...Array.from('sync', ch => u16(ch.charCodeAt(0)))]);
+  const file = pdb('Indexed', 'BOOK', 'MOBI', [
+    mobiRecord({ compression: 1, textLength: body.length, textCount: 1, orthIndex: 2 }),
+    body,
+    bytesOf([meta, table]),
+    orthRecord([{ labelBytes: bytesOf([u16(0), u16(1), u16(2), u16(3)]), start: 0, length: body.length }]),
+  ]);
+  const parsed = await parseMobiBlob(new Blob([file]), 'indexed.mobi');
+  assert.equal(parsed.kind, 'dict');
+  assert.deepEqual(parsed.dict.keys, ['sync']);
+  assert.match((await readEntries(openParsed(parsed.dict), 0, 1))[0].body, /同时发生/);
+});
 
 test('a kindle index supplies headwords when the text has no idx tags', async () => {
   const syncBody = utf8('<p>sync 使同步</p>');
