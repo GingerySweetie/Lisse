@@ -36,19 +36,35 @@ export interface ParsedMobiDict {
   dict: ParsedDict;
 }
 
+export interface MobiProgress {
+  phase: string;
+  done: number;
+  total: number;
+}
+
 export async function parseMobi(
   data: Uint8Array,
   filename = 'book.mobi',
+  onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
-  return parsePalm(await openPalm(async (start, end) => data.subarray(start, end), data.length, filename), filename);
+  return parsePalm(
+    await openPalm(async (start, end) => data.subarray(start, end), data.length, filename),
+    filename,
+    onProgress,
+  );
 }
 
 /** Reads the Palm record table, then each record, without copying the whole file first. */
 export async function parseMobiBlob(
   blob: Blob,
   filename = 'book.mobi',
+  onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
-  return parsePalm(await openPalm((start, end) => readBlob(blob, start, end), blob.size, filename), filename);
+  return parsePalm(
+    await openPalm((start, end) => readBlob(blob, start, end), blob.size, filename),
+    filename,
+    onProgress,
+  );
 }
 
 interface PalmFile {
@@ -85,9 +101,16 @@ async function openPalm(
   };
 }
 
-async function parsePalm(file: PalmFile, filename: string): Promise<ParsedMobiBook | ParsedMobiDict> {
+async function parsePalm(
+  file: PalmFile,
+  filename: string,
+  onProgress?: (progress: MobiProgress) => void,
+): Promise<ParsedMobiBook | ParsedMobiDict> {
+  // A .mobi / .azw name is Kindle even when a file manager labels the same bytes as PRC.
+  const kindleFile = isKindleName(filename);
   let container = containerOf(file.type, file.creator);
-  if (container !== 'mobi') {
+  if (kindleFile) container = 'mobi';
+  else if (container !== 'mobi') {
     const head = await file.get(0);
     if (looksLikeEreader(head)) container = 'ereader';
   }
@@ -96,16 +119,37 @@ async function parsePalm(file: PalmFile, filename: string): Promise<ParsedMobiBo
       `认不出这个 Palm 文件（类型 ${visible(file.type)}，创建者 ${visible(file.creator)}）。Kindle 词典的创建者是 MOBI，eReader PRC 的类型是 PNRd。`,
     );
   }
-  if (container === 'ereader') return parseEreader(file, filename);
-  return parseMobipocket(file, filename, container);
+  await tick(onProgress, container === 'mobi' ? '正在解析 MOBI' : '正在解析 PRC', 0, 1);
+  if (container === 'ereader') return parseEreader(file, filename, onProgress);
+  return parseMobipocket(file, filename, container, onProgress);
+}
+
+function isKindleName(filename: string): boolean {
+  const ext = extension(filename);
+  return ext === 'mobi' || ext === 'azw' || ext === 'azw3';
 }
 
 function containerOf(type: string, creator: string): Container | 'unknown' {
-  if (creator === 'PPrs' || type === 'PNRd') return 'ereader';
-  if (creator === 'MOBI') return 'mobi';
-  if (creator === 'REAd' || type === 'TEXt') return 'palmdoc';
-  if (type === 'BOOK') return 'mobi';
+  const kind = creator.toUpperCase();
+  const code = type.toUpperCase();
+  if (kind === 'PPRS' || code === 'PNRD') return 'ereader';
+  if (kind === 'MOBI') return 'mobi';
+  if (kind === 'READ' || code === 'TEXT') return 'palmdoc';
+  if (code === 'BOOK') return 'mobi';
   return 'unknown';
+}
+
+async function tick(
+  onProgress: ((progress: MobiProgress) => void) | undefined,
+  phase: string,
+  done: number,
+  total: number,
+) {
+  if (!onProgress) return;
+  onProgress({ phase, done, total });
+  if (done === 0 || done === total || done % 8 === 0) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 }
 
 function looksLikeEreader(header: Uint8Array): boolean {
@@ -153,18 +197,19 @@ async function parseMobipocket(
   file: PalmFile,
   filename: string,
   container: 'mobi' | 'palmdoc',
+  onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiBook | ParsedMobiDict> {
   const label = labelOf(container);
   const header = readHeader(await file.get(0), file.name || stem(filename), label);
   if (header.encryption !== 0) {
     throw new Error(`这本 ${label} 有加密，打不开。请先使用没有加密的文件。`);
   }
-  const opened = await openAsDictionary(file, header, label, filename, container);
+  const opened = await openAsDictionary(file, header, label, filename, container, onProgress);
   if (opened) return opened;
   if (header.boundary) {
     const alt = await boundaryHeader(file, header.boundary, header.title, label);
     if (alt) {
-      const second = await openAsDictionary(file, alt, label, filename, container);
+      const second = await openAsDictionary(file, alt, label, filename, container, onProgress);
       if (second) return second;
     }
   }
@@ -172,7 +217,7 @@ async function parseMobipocket(
     throw new Error(`这本 ${label} 标记是词典，但正文里没有词条，词典索引也是空的。`);
   }
   const huff = await loadHuffTable(file, header);
-  const raw = await collectBook(file, header, huff, label);
+  const raw = await collectBook(file, header, huff, label, onProgress);
   return finishBook(raw, header, label);
 }
 
@@ -182,10 +227,12 @@ async function openAsDictionary(
   label: string,
   filename: string,
   container: 'mobi' | 'palmdoc',
+  onProgress?: (progress: MobiProgress) => void,
 ): Promise<ParsedMobiDict | null> {
   if (header.encryption !== 0) return null;
   const huff = await loadHuffTable(file, header);
   if (header.orthIndex !== undefined) {
+    await tick(onProgress, '正在读取词典索引', 0, 1);
     const hits = await readMobiDictionaryIndex(
       (index) => file.get(index),
       file.count,
@@ -193,7 +240,7 @@ async function openAsDictionary(
       header.inflIndex,
     );
     if (hits.length > 0) {
-      const entries = await sliceHits(file, header, huff, label, hits);
+      const entries = await sliceHits(file, header, huff, label, hits, onProgress);
       if (entries.length > 0) {
         const parsed = finishDict(entries, header, filename, container);
         parsed.dict.notes = [...(parsed.dict.notes ?? []), '词条来自 Kindle 词典索引。'];
@@ -201,7 +248,7 @@ async function openAsDictionary(
       }
     }
   }
-  const entries = await collectEntries(file, header, huff, label);
+  const entries = await collectEntries(file, header, huff, label, onProgress);
   return entries.length > 0 ? finishDict(entries, header, filename, container) : null;
 }
 
@@ -236,6 +283,7 @@ async function sliceHits(
   huff: Huffdic | null,
   label: string,
   hits: IndexHit[],
+  onProgress?: (progress: MobiProgress) => void,
 ): Promise<DictEntry[]> {
   const spans = hits.filter((hit) => hit.end > hit.start).sort((a, b) => a.start - b.start || a.end - b.end);
   const { start, end } = textRange(file, header);
@@ -244,7 +292,9 @@ async function sliceHits(
   let bufAt = 0;
   let spanIndex = 0;
   const entries: DictEntry[] = [];
+  const total = end - start;
   for (let record = start; record < end && spanIndex < spans.length; record++) {
+    await tick(onProgress, '正在拆词条', record - start + 1, total);
     buf = appendBytes(buf, decompressRecord(await file.get(record), header, huff, label));
     const bufEnd = bufAt + buf.length;
     while (spanIndex < spans.length && (spans[spanIndex]?.end ?? 0) <= bufEnd) {
@@ -292,12 +342,15 @@ async function collectEntries(
   header: Header,
   huff: Huffdic | null,
   label: string,
+  onProgress?: (progress: MobiProgress) => void,
 ): Promise<DictEntry[]> {
   const { start, end } = textRange(file, header);
   if (end <= start) throw new Error(`这本 ${label} 里面没有正文`);
   const entries: DictEntry[] = [];
   let pending = '';
+  const total = end - start;
   for (let i = start; i < end && entries.length < MAX_HEADWORDS; i++) {
+    await tick(onProgress, '正在查找词条', i - start + 1, total);
     pending += decodeMobiText(decompressRecord(await file.get(i), header, huff, label), header.encoding);
     pending = pullEntries(pending, entries);
     if (pending.length > 2_000_000) pending = pending.slice(-64);
@@ -311,11 +364,14 @@ async function collectBook(
   header: Header,
   huff: Huffdic | null,
   label: string,
+  onProgress?: (progress: MobiProgress) => void,
 ): Promise<string> {
   const { start, end } = textRange(file, header);
   if (end <= start) throw new Error(`这本 ${label} 里面没有正文`);
   let raw = '';
+  const total = end - start;
   for (let i = start; i < end; i++) {
+    await tick(onProgress, '正在读取正文', i - start + 1, total);
     raw += decodeMobiText(decompressRecord(await file.get(i), header, huff, label), header.encoding);
     if (raw.length > MAX_BOOK_CONTENT_CHARS * 2) throw bookTooBig(label);
   }
@@ -382,7 +438,12 @@ function bookTooBig(label: string): Error {
   return new Error(`这是一本 ${label}，正文超过 200 万字，书架放不下。`);
 }
 
-async function parseEreader(file: PalmFile, filename: string): Promise<ParsedMobiBook | ParsedMobiDict> {
+async function parseEreader(
+  file: PalmFile,
+  filename: string,
+  onProgress?: (progress: MobiProgress) => void,
+): Promise<ParsedMobiBook | ParsedMobiDict> {
+  await tick(onProgress, '正在解析 PRC', 0, 1);
   const header = await file.get(0);
   if (header.length < 14) throw new Error('这本 PRC（eReader）的文件头不完整');
   const compression = readU16(header, 0);

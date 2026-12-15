@@ -189,6 +189,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   const [content, setContent] = useState('');
   const [format, setFormat] = useState<'txt' | 'md'>('md');
   const [parsing, setParsing] = useState(false);
+  const [parseProgress, setParseProgress] = useState<{ phase: string; pct: number } | null>(null);
   const [parseError, setParseError] = useState<string>('');
   const [dicts, setDicts] = useState<ParsedDict[]>([]);
   const [importedToc, setImportedToc] = useState<
@@ -210,11 +211,14 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     }
     if (rest.some(isDictionaryAnchor) || palm.length > 0) {
       setParsing(true);
+      setParseProgress({ phase: '正在识别文件', pct: 0 });
+      await new Promise((resolve) => setTimeout(resolve, 0));
       try {
         const parsed: ParsedDict[] = [];
         const notes: string[] = [];
         if (rest.some(isDictionaryAnchor)) {
           try {
+            setParseProgress({ phase: '正在读取 MDX / StarDict', pct: 0 });
             const { prepareDictionary } = await import('../lib/dict/store');
             parsed.push(...(await prepareDictionary(rest)));
           } catch (e) {
@@ -231,9 +235,16 @@ function BookEditor({ onClose }: { onClose: () => void }) {
         if (palm.length > 0) {
           const { parseMobiBlob } = await import('../lib/mobi');
           for (const file of palm) {
-            const name = uploadName(file);
+            const name = palmFilename(file);
+            const shown = uploadName(file).split(/[/\\]/).pop() || name;
+            setParseProgress({ phase: `正在打开 ${shown}`, pct: 0 });
             try {
-              const result = await parseMobiBlob(file, name);
+              const result = await parseMobiBlob(file, name, (progress) => {
+                const pct = progress.total > 0
+                  ? Math.min(99, Math.round((progress.done / progress.total) * 100))
+                  : 0;
+                setParseProgress({ phase: `${progress.phase} · ${shown}`, pct });
+              });
               if (result.kind === 'dict') {
                 parsed.push(result.dict);
                 if (!author && result.author) setAuthor(result.author);
@@ -274,6 +285,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
         setParseError(e instanceof Error ? e.message : String(e));
       } finally {
         setParsing(false);
+        setParseProgress(null);
       }
       return;
     }
@@ -474,6 +486,17 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   <span className="whitespace-pre-wrap text-xs text-rose-500">{parseError}</span>
                 )}
               </div>
+              {parsing && parseProgress && (
+                <div className="mt-1">
+                  <div className="mb-1 text-xs text-ink-700">{parseProgress.phase} · {parseProgress.pct}%</div>
+                  <div className="h-2 overflow-hidden rounded-full bg-lavender-100">
+                    <div
+                      className="h-full rounded-full bg-lavender-600 transition-[width]"
+                      style={{ width: `${parseProgress.pct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
               {dicts.length > 0 ? (
                 <div className="mt-1 rounded-lg bg-lavender-50 px-3 py-2 text-xs leading-relaxed text-ink-500">
                   <p>
@@ -528,6 +551,14 @@ function uploadName(file: File): string {
 
 function isPalmFile(file: File): boolean {
   return /\.(mobi|prc|pdb|azw3?)$/i.test(uploadName(file));
+}
+
+function palmFilename(file: File): string {
+  const name = uploadName(file);
+  if (/\.(mobi|prc|pdb|azw3?)$/i.test(name)) return name;
+  const mime = file.type.toLowerCase();
+  if (mime.includes('mobi') || mime.includes('kindle') || mime.includes('amazon')) return `${name}.mobi`;
+  return name;
 }
 
 async function sniffPalm(file: File): Promise<boolean> {
