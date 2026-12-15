@@ -26,14 +26,14 @@ export async function readMobiDictionaryIndex(
   const headerLength = readU32(meta, 4);
   const indexRecords = readU32(meta, 0x18);
   if (indexRecords <= 0 || orthIndex + indexRecords >= recordCount) return [];
-  const encoding = indexEncoding(readU32(meta, 0x1c));
+  const decodeHeadword = headwordDecoder(meta);
   const tagx = readTagx(meta, headerLength);
   if (!tagx) return [];
   const inflections = await loadInflections(get, recordCount, inflIndex);
   const raw: { keys: string[]; start: number; end: number }[] = [];
   for (let recordIndex = orthIndex + 1; recordIndex <= orthIndex + indexRecords; recordIndex++) {
     const record = await get(recordIndex);
-    for (const entry of readIndexRecord(record, tagx, encoding)) {
+    for (const entry of readIndexRecord(record, tagx, decodeHeadword)) {
       const keys = [entry.label];
       if (inflections && entry.groups.length > 0) {
         for (const form of inflect(entry.label, entry.groups, inflections)) {
@@ -97,7 +97,7 @@ function readTagx(record: Uint8Array, start: number): Tagx | null {
   return tags.length > 0 ? { controlBytes, tags } : null;
 }
 
-function readIndexRecord(record: Uint8Array, tagx: Tagx, encoding: string): OrthEntry[] {
+function readIndexRecord(record: Uint8Array, tagx: Tagx, decodeHeadword: (bytes: Uint8Array) => string): OrthEntry[] {
   if (ascii(record, 0, 4) !== 'INDX' || record.length < 0x1c) return [];
   const idxt = readU32(record, 0x14);
   const count = readU32(record, 0x18);
@@ -113,7 +113,7 @@ function readIndexRecord(record: Uint8Array, tagx: Tagx, encoding: string): Orth
     if (start >= end || start >= record.length) continue;
     const labelLength = record[start] ?? 0;
     if (labelLength === 0 || start + 1 + labelLength >= end) continue;
-    const label = decodeLabel(record.subarray(start + 1, start + 1 + labelLength), encoding);
+    const label = decodeHeadword(record.subarray(start + 1, start + 1 + labelLength));
     if (!label) continue;
     const tags = tagMap(tagx, record, start + 1 + labelLength, end);
     const pos = tags.get(0x01)?.[0];
@@ -329,6 +329,31 @@ function countSetBits(value: number): number {
     bits >>= 1;
   }
   return count;
+}
+
+function headwordDecoder(meta: Uint8Array): (bytes: Uint8Array) => string {
+  const code = readU32(meta, 0x1c);
+  if (code !== 65002) {
+    const encoding = indexEncoding(code);
+    return (bytes) => decodeLabel(bytes, encoding);
+  }
+  // These INDX labels are big-endian ordinals into the second ORDT table.
+  if (meta.length < 0xb4) throw new Error('Kindle 词头缺少 ORDT 表头');
+  const count = readU32(meta, 0xa8);
+  const table = readU32(meta, 0xb0);
+  if (!count || table + 4 + count * 2 > meta.length || ascii(meta, table, 4) !== 'ORDT') {
+    throw new Error('Kindle 词头的 ORDT 字符表不完整');
+  }
+  return (bytes) => {
+    if (bytes.length % 2) throw new Error('Kindle 词头的字符编号不完整');
+    let label = '';
+    for (let i = 0; i < bytes.length; i += 2) {
+      const ordinal = readU16(bytes, i);
+      const unit = ordinal < count ? readU16(meta, table + 4 + ordinal * 2) : ordinal;
+      label += String.fromCharCode(unit);
+    }
+    return label.trim();
+  };
 }
 
 function indexEncoding(code: number): string {
