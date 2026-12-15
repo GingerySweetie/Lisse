@@ -1,4 +1,10 @@
-export type DictSource = 'mdx' | 'stardict';
+export type DictSource = 'mdx' | 'stardict' | 'mobi';
+
+export function dictSourceLabel(source: DictSource | undefined): string {
+  if (source === 'stardict') return 'StarDict';
+  if (source === 'mobi') return 'MOBI';
+  return 'MDX';
+}
 export type DictTextFormat = 'html' | 'text';
 
 export interface RecordBlock {

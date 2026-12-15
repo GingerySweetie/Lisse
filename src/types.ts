@@ -496,7 +496,7 @@ export interface Book {
   content: string;
   format: 'txt' | 'md' | 'dict';
   /** Which container produced a dictionary book. */
-  dictSource?: 'mdx' | 'stardict';
+  dictSource?: 'mdx' | 'stardict' | 'mobi';
   /** Cached length of content in characters, for progress / scrubber. */
   totalChars: number;
   /** Linked conversation where comments live. Set on first comment. */
@@ -513,7 +513,7 @@ export interface Book {
  *  Kept off `Book` so the shelf list does not load the file. */
 export interface DictionaryAsset {
   bookId: string;
-  source: 'mdx' | 'stardict';
+  source: 'mdx' | 'stardict' | 'mobi';
   encoding: string;
   textFormat: 'html' | 'text';
   sameType?: string;

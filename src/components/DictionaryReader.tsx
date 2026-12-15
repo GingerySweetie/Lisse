@@ -12,7 +12,7 @@ import { sanitizeDefinitionHtml } from '../lib/dict/html';
 import { readEntries, type OpenDictionary } from '../lib/dict/record';
 import { openDictionary } from '../lib/dict/store';
 import { updateReadingPosition } from '../lib/books';
-import type { DictEntryView, ThicknessBand } from '../lib/dict/types';
+import { dictSourceLabel, type DictEntryView, type ThicknessBand } from '../lib/dict/types';
 import type { Book } from '../types';
 
 export default function DictionaryReader({ book }: { book: Book }) {
@@ -133,7 +133,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
     jump(next);
   }
 
-  const sourceLabel = book.dictSource === 'stardict' ? 'StarDict' : 'MDX';
+  const sourceLabel = dictSourceLabel(book.dictSource);
 
   return (
     <div className="flex h-full w-full flex-col">
