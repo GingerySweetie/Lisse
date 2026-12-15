@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import BookmarkTocPanel from '../components/BookmarkTocPanel';
+import DictionaryReader from '../components/DictionaryReader';
 import { db, getSettings, saveSettings } from '../db';
 import {
   addBookmark,
@@ -384,6 +385,10 @@ export default function ReadPage() {
         加载中喵……
       </div>
     );
+  }
+
+  if (book.format === 'dict') {
+    return <DictionaryReader key={book.id} book={book} />;
   }
 
   return (

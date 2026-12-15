@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
   ChevronLeft,
+  Library,
   MessageCircle,
   Plus,
   Trash2,
@@ -13,6 +14,7 @@ import {
 import { db } from '../db';
 import { createBook, deleteBook } from '../lib/books';
 import { relativeTime } from '../lib/format';
+import type { ParsedDict } from '../lib/dict/types';
 
 export default function BooksPage() {
   const books = useLiveQuery(
@@ -69,6 +71,27 @@ export default function BooksPage() {
           </button>
           <button
             type="button"
+            onClick={async () => {
+              try {
+                const { buildSampleMdx } = await import('../lib/dict/mdx-build');
+                const { parseMdx } = await import('../lib/dict/mdx');
+                const { createDictionaryBook } = await import('../lib/dict/store');
+                const parsed = await parseMdx(await buildSampleMdx());
+                const book = await createDictionaryBook({
+                  title: parsed.title,
+                  parsed,
+                });
+                navigate(`/read/${book.id}`);
+              } catch (err) {
+                alert(err instanceof Error ? err.message : String(err));
+              }
+            }}
+            className="btn-ghost"
+          >
+            示例词典
+          </button>
+          <button
+            type="button"
             onClick={() => setCreating(true)}
             className="btn-primary flex items-center gap-1.5"
           >
@@ -83,8 +106,8 @@ export default function BooksPage() {
           {books && books.length === 0 && (
             <div className="rounded-2xl border border-dashed border-lavender-300 bg-white/50 p-10 text-center text-sm text-ink-500">
               还没有书喵。<br />
-              点上面"加书"上传 / 粘贴 TXT · Markdown · EPUB · PDF，
-              或按"示例书"塞一本进来看看效果。
+              点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF，
+              或导入电子词典（MDX、StarDict）。也可以先放一本示例书或示例词典。
             </div>
           )}
 
@@ -97,7 +120,7 @@ export default function BooksPage() {
                   className="endpoint-card !mt-0 group flex w-full items-center gap-3 !p-4 text-left transition hover:bg-white"
                 >
                   <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-lavender-100 text-lavender-600">
-                    <BookOpen size={20} />
+                    {b.format === 'dict' ? <Library size={20} /> : <BookOpen size={20} />}
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -119,11 +142,22 @@ export default function BooksPage() {
                     </div>
                     <div className="text-xs font-light text-ink-500">
                       {b.author ? `${b.author} · ` : ''}
-                      {fmtThousands(b.totalChars)} 字 ·
-                      {' '}
-                      {b.lastPosition && b.totalChars > 0
-                        ? `读到 ${Math.round((b.lastPosition / b.totalChars) * 100)}%`
-                        : '未开读'}
+                      {b.format === 'dict' ? (
+                        <>
+                          词典 · {b.dictSource === 'stardict' ? 'StarDict' : 'MDX'} ·{' '}
+                          {fmtThousands(b.totalChars)} 条 ·{' '}
+                          {b.lastPosition
+                            ? `翻到第 ${fmtThousands(b.lastPosition + 1)} 条`
+                            : '未开读'}
+                        </>
+                      ) : (
+                        <>
+                          {fmtThousands(b.totalChars)} 字 ·{' '}
+                          {b.lastPosition && b.totalChars > 0
+                            ? `读到 ${Math.round((b.lastPosition / b.totalChars) * 100)}%`
+                            : '未开读'}
+                        </>
+                      )}
                       {' · '}
                       {relativeTime(b.updatedAt)}
                     </div>
@@ -155,14 +189,35 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   const [format, setFormat] = useState<'txt' | 'md'>('md');
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string>('');
+  const [dictPrep, setDictPrep] = useState<ParsedDict | null>(null);
   const [importedToc, setImportedToc] = useState<
     import('../types').TocEntry[] | undefined
   >(undefined);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
 
-  async function handleFile(file: File) {
+  async function handleFiles(files: File[]) {
     setParseError('');
+    if (files.length === 0) return;
+    if (files.some(isDictionaryFile)) {
+      setParsing(true);
+      try {
+        const { prepareDictionary } = await import('../lib/dict/store');
+        const parsed = await prepareDictionary(files.filter(isDictionaryFile));
+        setDictPrep(parsed);
+        setContent('');
+        setImportedToc(undefined);
+        if (!title) setTitle(parsed.title);
+      } catch (e) {
+        setDictPrep(null);
+        setParseError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setParsing(false);
+      }
+      return;
+    }
+    setDictPrep(null);
+    const file = files[0]!;
     const name = file.name.toLowerCase();
     // EPUB: parse via jszip + OPF spine → markdown + spine-derived TOC.
     if (name.endsWith('.epub')) {
@@ -210,6 +265,26 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   }
 
   async function handleSave() {
+    if (dictPrep) {
+      if (!title.trim()) {
+        alert('标题不能空');
+        return;
+      }
+      try {
+        const { createDictionaryBook } = await import('../lib/dict/store');
+        const book = await createDictionaryBook({
+          title,
+          author,
+          parsed: dictPrep,
+        });
+        onClose();
+        navigate(`/read/${book.id}`);
+      } catch (err) {
+        const { formatStorageError } = await import('../lib/storage-guards');
+        alert(formatStorageError(err));
+      }
+      return;
+    }
     if (!title.trim() || !content.trim()) {
       alert('标题和内容都不能空');
       return;
@@ -273,7 +348,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
             </label>
             <div className="flex flex-col gap-1">
               <span className="text-xs font-medium text-ink-500">
-                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF）
+                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF · 电子词典）
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-lavender-200 bg-lavender-50 px-3 py-1.5 text-xs text-ink-700 transition hover:bg-lavender-100">
@@ -281,16 +356,23 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   <input
                     ref={fileRef}
                     type="file"
-                    accept=".txt,.md,.markdown,.epub,.pdf,text/plain,text/markdown,application/epub+zip,application/pdf"
+                    multiple
+                    accept=".txt,.md,.markdown,.epub,.pdf,.mdx,.zip,.ifo,.idx,.dict,.gz,.dz,text/plain,text/markdown,application/epub+zip,application/pdf,application/zip"
                     className="hidden"
                     disabled={parsing}
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleFile(f);
+                      const picked = e.target.files ? [...e.target.files] : [];
+                      if (picked.length) void handleFiles(picked);
                       e.target.value = '';
                     }}
                   />
                 </label>
+                {dictPrep && (
+                  <span className="text-xs text-ink-500">
+                    {dictPrep.source === 'stardict' ? 'StarDict' : 'MDX'} ·{' '}
+                    {fmtThousands(dictPrep.keys.length)} 条 · 可查词、按页翻、按字母厚度跳
+                  </span>
+                )}
                 {content && (
                   <span className="text-xs text-ink-500">
                     已加载 {fmtThousands(content.length)} 字 · {format}
@@ -300,13 +382,20 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   <span className="text-xs text-rose-500">{parseError}</span>
                 )}
               </div>
-              <textarea
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="或者直接把书的内容粘进来……"
-                rows={10}
-                className="mt-1 resize-y rounded-lg border border-lavender-200 bg-white px-3 py-2 font-mono text-xs leading-relaxed focus:border-lavender-300"
-              />
+              {dictPrep ? (
+                <p className="mt-1 rounded-lg bg-lavender-50 px-3 py-2 text-xs leading-relaxed text-ink-500">
+                  这本会按词典打开：单独查词时给出完整释义，也可以逐页翻。字母条的宽窄是词条数量，点开 S，末段就是 SY 这种第二字母。
+                  图片和发音如果在单独的 .mdd 里，这一版先不显示。
+                </p>
+              ) : (
+                <textarea
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="或者直接把书的内容粘进来……"
+                  rows={10}
+                  className="mt-1 resize-y rounded-lg border border-lavender-200 bg-white px-3 py-2 font-mono text-xs leading-relaxed focus:border-lavender-300"
+                />
+              )}
             </div>
           </div>
         </div>
@@ -328,6 +417,22 @@ function BookEditor({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </div>
+  );
+}
+
+function isDictionaryFile(file: File): boolean {
+  const name = file.name.toLowerCase();
+  return (
+    name.endsWith('.mdx') ||
+    name.endsWith('.zip') ||
+    name.endsWith('.ifo') ||
+    name.endsWith('.idx') ||
+    name.endsWith('.idx.gz') ||
+    name.endsWith('.dict') ||
+    name.endsWith('.dict.dz') ||
+    name.endsWith('.dict.gz') ||
+    name.endsWith('.dz') ||
+    name.endsWith('.gz')
   );
 }
 

@@ -2169,3 +2169,58 @@
   cursor: not-allowed;
   transform: none;
 }
+
+.dict-thickness {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.dict-thickness button {
+  flex-shrink: 0;
+  min-width: 1rem;
+  border: 0;
+  border-radius: 7px;
+  background: var(--color-lavender-100);
+  color: var(--color-ink-700);
+  font-size: 11px;
+  line-height: 1;
+  padding: 8px 1px;
+  cursor: pointer;
+}
+.dict-thickness button span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dict-thickness button.is-active {
+  background: var(--color-lavender-400);
+  color: white;
+}
+.dict-def {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--color-ink-900);
+  overflow-wrap: anywhere;
+}
+.dict-def p {
+  margin: 0.4em 0;
+}
+.dict-def a {
+  color: var(--color-lavender-600);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dict-def img {
+  max-width: 100%;
+  height: auto;
+}
+.dict-def table {
+  border-collapse: collapse;
+}
+.dict-def td,
+.dict-def th {
+  padding: 2px 8px;
+  vertical-align: top;
+}
