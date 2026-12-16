@@ -27,7 +27,9 @@ export default function DictionaryReader({ book }: { book: Book }) {
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [rows, setRows] = useState<DictEntryView[]>([]);
-  const [rowsAt, setRowsAt] = useState<number | null>(null);
+  const [rowsAt, setRowsAt] = useState<string | null>(null);
+  const pageKey = `${original}:${mode}`;
+  const ready = rowsAt === pageKey;
   const scrollerRef = useRef<HTMLDivElement>(null);
   const mediaUrls = useRef<string[]>([]);
 
@@ -92,7 +94,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
         for (const url of mediaUrls.current) URL.revokeObjectURL(url);
         mediaUrls.current = urls.slice();
         setRows(next);
-        setRowsAt(start);
+        setRowsAt(pageKey);
       })
       .catch((err: unknown) => {
         for (const url of urls) URL.revokeObjectURL(url);
@@ -101,7 +103,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
     return () => {
       cancel = true;
     };
-  }, [session, cursor, mode]);
+  }, [session, cursor, mode, pageKey]);
 
   useEffect(() => {
     const urls = mediaUrls;
@@ -181,6 +183,25 @@ export default function DictionaryReader({ book }: { book: Book }) {
     if (next >= session.keys.length) return;
     jump(next);
   }
+
+  const pager = session && (
+          <Pager
+            mode={mode}
+            page={page}
+            pages={pages}
+            cursor={cursor}
+            total={total}
+            atStart={cursor <= 0}
+            atEnd={mode === 'entry' ? cursor >= total - 1 : cursor + DICT_PAGE_SIZE >= total}
+            onStep={step}
+            onOpenPage={() => {
+              setCursor(pageStartFor(cursor));
+              setMode('page');
+              setFocus(null);
+              setNotice('');
+            }}
+          />
+        );
 
   const sourceLabel = dictSourceLabel(book.dictSource);
 
@@ -292,30 +313,13 @@ export default function DictionaryReader({ book }: { book: Book }) {
             </p>
           </div>
         )}
-        {session && (
-          <Pager
-            mode={mode}
-            page={page}
-            pages={pages}
-            cursor={cursor}
-            total={total}
-            atStart={cursor <= 0}
-            atEnd={mode === 'entry' ? cursor >= total - 1 : cursor + DICT_PAGE_SIZE >= total}
-            onStep={step}
-            onOpenPage={() => {
-              setCursor(pageStartFor(cursor));
-              setMode('page');
-              setFocus(null);
-              setNotice('');
-            }}
-          />
-        )}
+        {mode === 'entry' && pager}
         {notice && (
           <p className="mx-auto mt-2 max-w-2xl text-xs text-ink-500">{notice}</p>
         )}
       </div>
 
-      <div ref={scrollerRef} className="flex-1 overflow-y-auto px-3 py-4 md:px-6">
+      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-3 pt-4 md:px-6" style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}>
         <div className="mx-auto max-w-2xl">
           {error && (
             <p className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-600">{error}</p>
@@ -329,12 +333,12 @@ export default function DictionaryReader({ book }: { book: Book }) {
               <p className="mt-2 whitespace-pre-wrap">{book.content}</p>
             </details>
           )}
-          {!error && session && rows.length === 0 && rowsAt === null && (
+          {!error && session && !ready && (
             <p className="py-8 text-center text-sm text-ink-500">正在取出释义…</p>
           )}
           {session?.stylesheet && <style>{session.stylesheet}</style>}
           <ul className="flex flex-col gap-3">
-            {rows.map((row) => (
+            {ready && rows.map((row) => (
               <li
                 key={row.index}
                 className={`rounded-2xl border px-4 py-3 ${
@@ -380,6 +384,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
               </li>
             ))}
           </ul>
+          {mode === 'page' && ready && pager}
         </div>
       </div>
     </div>
