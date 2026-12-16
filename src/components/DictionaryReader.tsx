@@ -276,8 +276,8 @@ export default function DictionaryReader({ book }: { book: Book }) {
             {letter && letter.children.length > 0 && (
               <div className="mt-2">
                 <div className="mb-1 text-[11px] text-ink-500">
-                  {letter.label} 的分布
-                  {prefix ? ` · 现在在 ${prefix.label}` : ''}
+                  {letter.label} 共 {letter.count.toLocaleString('en-US')} 条 · 占正文 {(100 * letter.count / Math.max(1, total)).toFixed(2)}%
+                  {prefix ? ` · ${prefix.label} 有 ${prefix.count.toLocaleString('en-US')} 条（占 ${letter.label} 的 ${(100 * prefix.count / letter.count).toFixed(2)}%）` : ''}
                 </div>
                 <ThicknessBar
                   bands={letter.children}
@@ -397,18 +397,20 @@ function ThicknessBar({
   label: string;
   onJump: (index: number) => void;
 }) {
+  const total = bands.reduce((sum, band) => sum + band.count, 0);
   return (
     <div className="dict-thickness" role="group" aria-label={label}>
       {bands.map((band) => {
         const active = cursor >= band.start && cursor < band.start + band.count;
-        const letters = [...band.label].length;
-        const minWidth = letters >= 3 ? '2.6rem' : letters === 2 ? '1.8rem' : '1rem';
+        const share = band.count / Math.max(1, total);
+        // Give every label a touch target, then add a proportional share of two screens.
+        const basis = `calc(2.25rem + ${share * 200}%)`;
         return (
           <button
             key={`${band.start}-${band.label}`}
             type="button"
             className={active ? 'is-active' : undefined}
-            style={{ flexGrow: band.count, flexShrink: 0, flexBasis: 0, minWidth }}
+            style={{ flex: `0 0 ${basis}`, minWidth: `${Math.max(2.25, [...band.label].length * 0.8)}rem` }}
             title={band.title ?? `${band.label} · ${band.count.toLocaleString('en-US')} 条`}
             aria-pressed={active}
             onContextMenu={(event) => { event.preventDefault(); onJump(band.start); }}
