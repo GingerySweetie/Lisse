@@ -1,0 +1,238 @@
+/* Ripple skin. Ratios are design pixels on the 691×1536 artboards,
+   divided by artboard width (or height, for the splash's vertical
+   placement). 691 is not a CSS viewport width. */
+
+.ripple-rain {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ripple-rain-col {
+  transform-box: fill-box;
+  animation-name: ripple-rain-in;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+@keyframes ripple-rain-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  62% {
+    opacity: 1;
+    transform: translateY(2px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+.ripple-static .ripple-rain-col {
+  animation: none;
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ripple-rain-col {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── splash, positioned inside the home column ── */
+
+.ripple-splash-umb {
+  position: absolute;
+  z-index: 0;
+  right: calc(37 / 691 * 100%);
+  bottom: calc(99 / 1536 * 100%);
+  width: calc(247 / 691 * 100%);
+  height: auto;
+  pointer-events: none;
+}
+
+.ripple-wordmark {
+  position: absolute;
+  z-index: 2;
+  left: calc(155 / 691 * 100%);
+  top: calc(614 / 1536 * 100%);
+  width: calc(380 / 691 * 100%);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  transition: opacity 0.4s ease, transform 0.4s ease;
+}
+
+.ripple-wordmark img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ripple-wordmark.is-open {
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+}
+
+/* ── chat decor, behind the transcript and the composer ── */
+
+.ripple-chat-decor {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* Right hairline. Design center is x=609; it is gone by y=1160,
+   211 design px above the input row (y=1371). */
+.ripple-rule {
+  position: absolute;
+  top: 0;
+  right: calc(var(--ripple-w, 100vw) * 81 / 691);
+  width: max(1px, calc(var(--ripple-w, 100vw) * 1.4 / 691));
+  bottom: calc(var(--ripple-input-top, 72px) + var(--ripple-w, 100vw) * 211 / 691);
+  background: linear-gradient(
+    to bottom,
+    rgba(165, 185, 204, 0.95) 0%,
+    rgba(165, 185, 204, 0.9) 62%,
+    rgba(165, 185, 204, 0.4) 84%,
+    rgba(165, 185, 204, 0) 100%
+  );
+}
+
+/* Umbrella sprite box on the chat artboard: x480 y1200, 195×162.
+   Input-row top is y1371, so the sprite's bottom sits 9px above it. */
+.ripple-cluster {
+  position: absolute;
+  right: calc(var(--ripple-w, 100vw) * 16 / 691);
+  bottom: calc(var(--ripple-input-top, 72px) + var(--ripple-w, 100vw) * 9 / 691);
+  width: calc(var(--ripple-w, 100vw) * 195 / 691);
+  aspect-ratio: 247 / 205;
+}
+
+.ripple-umb {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: none;
+}
+
+/* Three left ripple groups, box x175–475, y1317–1356,
+   relative to the umbrella sprite at (480, 1200). */
+.ripple-side {
+  position: absolute;
+  left: calc((175 - 480) / 195 * 100%);
+  top: calc((1317 - 1200) / 162 * 100%);
+  width: calc(300 / 195 * 100%);
+  max-width: none;
+  height: auto;
+}
+
+/* ── chat chrome that belongs to this skin only ── */
+
+.wis-chat-page.skin-ripple {
+  background: #e1e8ee;
+}
+
+.wis-chat-page.skin-ripple .wis-chat-header {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-bottom: 1px solid #d5dee6;
+}
+
+.wis-chat-page.skin-ripple .wis-date-sep-line {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(176, 190, 202, 0.55),
+    transparent
+  );
+}
+
+.wis-chat-page.skin-ripple .wis-date-sep-text {
+  color: rgba(130, 146, 160, 0.55);
+}
+
+.wis-chat-page.skin-ripple .wis-ai-bud {
+  background: rgba(130, 156, 176, 0.5);
+}
+
+.wis-chat-page.skin-ripple .wis-ai-stroke {
+  background: linear-gradient(90deg, rgba(150, 172, 190, 0.45), transparent);
+}
+
+.wis-chat-page.skin-ripple .wis-ai-body {
+  color: rgba(62, 74, 86, 0.92);
+}
+
+.wis-chat-page.skin-ripple .wis-ai-body strong,
+.wis-chat-page.skin-ripple .wis-ai-body b {
+  color: rgba(42, 54, 66, 0.95);
+}
+
+.wis-chat-page.skin-ripple .wis-ai-body em,
+.wis-chat-page.skin-ripple .wis-ai-body i {
+  color: rgba(70, 84, 98, 0.88);
+}
+
+.wis-chat-page.skin-ripple .wis-user-bubble {
+  background: #d2d9e0;
+  border-color: rgba(176, 190, 202, 0.7);
+  color: rgba(58, 70, 82, 0.94);
+  box-shadow: none;
+}
+
+.wis-chat-page.skin-ripple .wis-msg-time,
+.wis-chat-page.skin-ripple .wis-ai-body [class*='text-ink'] {
+  color: rgba(120, 136, 148, 0.72) !important;
+}
+
+.wis-chat-page.skin-ripple .wis-composer-field {
+  border-color: rgba(168, 184, 196, 0.55);
+  color: rgba(48, 60, 72, 0.95);
+  background: transparent;
+}
+
+.wis-chat-page.skin-ripple .wis-composer-field::placeholder {
+  color: rgba(130, 146, 160, 0.62);
+}
+
+.wis-chat-page.skin-ripple .wis-composer-field:focus {
+  border-color: rgba(130, 156, 176, 0.7);
+}
+
+.wis-chat-page.skin-ripple .wis-send-btn {
+  border-color: rgba(168, 184, 196, 0.6);
+  color: rgba(96, 116, 132, 0.8);
+}
+
+.wis-chat-page.skin-ripple .wis-send-btn:hover {
+  background: rgba(180, 196, 208, 0.28);
+  color: rgba(60, 78, 94, 0.95);
+}
+
+.wis-chat-page.skin-ripple .empty-state-text {
+  color: rgba(120, 140, 156, 0.55);
+}
+
+.wis-chat-page.skin-ripple .msg-actions,
+.wis-chat-page.skin-ripple .msg-actions button {
+  color: rgba(110, 128, 144, 0.75);
+}

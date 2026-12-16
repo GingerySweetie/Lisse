@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
 import DataLossRecoverBanner from '../components/DataLossRecoverBanner';
 import GroupChatSetup from '../components/GroupChatSetup';
+import { RippleSplashArt } from '../components/ripple/RippleDecor';
+import { getSettings } from '../db';
 
 const FONTS_URL =
   'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300&family=Noto+Sans+SC:wght@300;400&display=swap';
@@ -65,8 +68,12 @@ interface Vine {
   gold: boolean;
 }
 
-function useVines(ref: React.RefObject<HTMLCanvasElement | null>) {
+function useVines(
+  ref: React.RefObject<HTMLCanvasElement | null>,
+  enabled: boolean,
+) {
   useEffect(() => {
+    if (!enabled) return;
     const c = ref.current;
     if (!c) return;
     const ctx = c.getContext('2d');
@@ -180,7 +187,7 @@ function useVines(ref: React.RefObject<HTMLCanvasElement | null>) {
       cancelAnimationFrame(id);
       window.removeEventListener('resize', resize);
     };
-  }, [ref]);
+  }, [ref, enabled]);
 }
 
 /* ─── Icons ─── */
@@ -450,6 +457,8 @@ export default function HomePage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [open, setOpen] = useState(false);
   const [groupOpen, setGroupOpen] = useState(false);
+  const settings = useLiveQuery(() => getSettings(), [], null);
+  const ripple = settings?.visualSkin === 'ripple';
 
   useEffect(() => {
     const link = document.createElement('link');
@@ -461,7 +470,7 @@ export default function HomePage() {
     };
   }, []);
 
-  useVines(canvasRef);
+  useVines(canvasRef, !ripple);
 
   function handleSpace(sp: SpaceDef) {
     if (sp.id === 'chat') {
@@ -481,18 +490,23 @@ export default function HomePage() {
 
   return (
     <div
+      className={ripple ? 'ripple-home' : undefined}
       style={{
         position: 'relative',
         width: '100%',
         height: '100%',
-        background:
-          'linear-gradient(180deg, #f3eef8 0%, #ece4f3 25%, #f0e9f5 50%, #f5f1fa 75%, #f8f5fc 100%)',
+        background: ripple
+          ? '#E1E8EE'
+          : 'linear-gradient(180deg, #f3eef8 0%, #ece4f3 25%, #f0e9f5 50%, #f5f1fa 75%, #f8f5fc 100%)',
         overflow: 'hidden',
         maxWidth: '430px',
         margin: '0 auto',
       }}
     >
       <DataLossRecoverBanner variant="fixed" />
+      {ripple ? (
+        <RippleSplashArt open={open} onToggle={() => setOpen((v) => !v)} />
+      ) : (
       <canvas
         ref={canvasRef}
         style={{
@@ -503,7 +517,9 @@ export default function HomePage() {
           pointerEvents: 'none',
         }}
       />
+      )}
 
+      {!ripple && (
       <div
         style={{
           position: 'absolute',
@@ -516,7 +532,9 @@ export default function HomePage() {
           pointerEvents: 'none',
         }}
       />
+      )}
 
+      {!ripple && (
       <div
         style={{
           position: 'absolute',
@@ -576,6 +594,7 @@ export default function HomePage() {
           紫藤
         </div>
       </div>
+      )}
 
       {spaces.map((sp) => (
         <SpaceEntry key={sp.id} sp={sp} open={open} onActivate={() => handleSpace(sp)} />
@@ -585,6 +604,7 @@ export default function HomePage() {
         <DecoLine key={i} line={line} open={open} delay={0.25 + i * 0.06} />
       ))}
 
+      {!ripple && (
       <div
         style={{
           position: 'absolute',
@@ -597,6 +617,7 @@ export default function HomePage() {
             'linear-gradient(90deg, transparent, rgba(150,125,180,0.12), transparent)',
         }}
       />
+      )}
 
       <style>{`
         button:active { opacity: 0.7; }

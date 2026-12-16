@@ -31,6 +31,7 @@ import SkinPicker from '../components/SkinPicker';
 import TentaclePanel from '../components/TentaclePanel';
 import BedroomDecor, { decorVariantForTheme } from '../components/BedroomDecor';
 import { WisteriaDecor, LeafButton } from '../components/WisteriaDecor';
+import { RippleChatDecor } from '../components/ripple/RippleDecor';
 import LeafMenu from '../components/LeafMenu';
 import WisteriaMark from '../components/WisteriaMark';
 import { emitClawd } from '../lib/clawd/bus';
@@ -768,15 +769,55 @@ export default function ChatPage() {
   const persona = selectedPersona();
   const wallpaper = settings?.chatWallpaper ?? null;
   const skinId = conversation?.chatSkin ?? null;
-  const skin = skinId ? getBedroomTheme(skinId) : null;
-  const decorVariant = decorVariantForTheme(skinId ?? undefined);
+  // Dark bedroom skins stay per conversation. Ripple is the light
+  // app skin (home splash + default chat) and never uses that palette.
+  const explicitDark = !!skinId && skinId !== 'ripple';
+  const ripple =
+    !explicitDark &&
+    (settings?.visualSkin === 'ripple' || skinId === 'ripple');
+  const skin = explicitDark && skinId ? getBedroomTheme(skinId) : null;
+  const decorVariant = decorVariantForTheme(
+    explicitDark && skinId ? skinId : undefined,
+  );
   const toyOn = !!settings?.toyControlEnabled;
+
+  const pageRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!ripple) return;
+    const page = pageRef.current;
+    if (!page) return;
+    const measure = () => {
+      page.style.setProperty('--ripple-w', `${page.clientWidth}px`);
+      const row = page.querySelector<HTMLElement>('.wis-composer-row');
+      if (!row) return;
+      const pageBox = page.getBoundingClientRect();
+      const rowBox = row.getBoundingClientRect();
+      page.style.setProperty(
+        '--ripple-input-top',
+        `${pageBox.bottom - rowBox.top}px`,
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(page);
+    const wrap = page.querySelector('.wis-composer-wrap');
+    if (wrap) observer.observe(wrap);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener('resize', measure);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      viewport?.removeEventListener('resize', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, [ripple]);
 
 
 
   return (
     <div
-      className={`wis-chat-page${skin ? ' has-skin' : ''}`}
+      ref={pageRef}
+      className={`wis-chat-page${skin ? ' has-skin' : ''}${ripple ? ' skin-ripple' : ''}`}
       style={
         skin
           ? {
@@ -799,10 +840,12 @@ export default function ChatPage() {
     >
       {skin ? (
         decorVariant ? <BedroomDecor variant={decorVariant} /> : null
+      ) : ripple ? (
+        <RippleChatDecor />
       ) : (
         <WisteriaDecor />
       )}
-      <LeafButton onClick={() => setLeafOpen(true)} />
+      <LeafButton plain={ripple} onClick={() => setLeafOpen(true)} />
 
       <div className="wis-chat-frame">
         <header
@@ -826,7 +869,11 @@ export default function ChatPage() {
                 cursor: 'pointer',
                 padding: 0,
                 fontSize: 15,
-                color: skin ? skin.tu : 'hsla(268, 30%, 32%, 0.85)',
+                color: skin
+                  ? skin.tu
+                  : ripple
+                    ? 'rgba(96, 110, 124, 0.9)'
+                    : 'hsla(268, 30%, 32%, 0.85)',
                 letterSpacing: '0.1em',
                 fontWeight: 400,
                 fontFamily: "'Noto Serif SC', Georgia, serif",
@@ -838,7 +885,11 @@ export default function ChatPage() {
             <span
               style={{
                 fontSize: 15,
-                color: skin ? skin.tu : 'hsla(268, 30%, 32%, 0.85)',
+                color: skin
+                  ? skin.tu
+                  : ripple
+                    ? 'rgba(96, 110, 124, 0.9)'
+                    : 'hsla(268, 30%, 32%, 0.85)',
                 letterSpacing: '0.1em',
                 fontFamily: "'Noto Serif SC', Georgia, serif",
               }}
@@ -885,7 +936,7 @@ export default function ChatPage() {
           {hasNoEndpoints ? (
             <EmptyEndpoints />
           ) : isEmpty ? (
-            <EmptyChat />
+            <EmptyChat ripple={ripple} />
           ) : (
             <ul className="chat-content-column chat-message-list">
               {hiddenCount > 0 && (
@@ -968,6 +1019,7 @@ export default function ChatPage() {
           onAbort={handleAbort}
           busy={busy}
           disabled={hasNoEndpoints || !endpointId || !model}
+          hideMoodTags={ripple}
         />
       </div>
 
@@ -1040,11 +1092,26 @@ export default function ChatPage() {
           </MenuRow>
           <MenuRow label="皮肤">
             <SkinPicker
-              value={skinId}
+              value={ripple ? 'ripple' : explicitDark ? skinId : null}
               onChange={async (next) => {
+                if (next === 'ripple' || next == null) {
+                  await saveSettings({
+                    visualSkin: next === 'ripple' ? 'ripple' : 'wisteria',
+                  });
+                  if (conversation) {
+                    await db.conversations
+                      .where('id')
+                      .equals(conversation.id)
+                      .modify((row) => {
+                        delete row.chatSkin;
+                        row.updatedAt = Date.now();
+                      });
+                  }
+                  return;
+                }
                 if (!conversation) return;
                 await db.conversations.update(conversation.id, {
-                  chatSkin: next ?? undefined,
+                  chatSkin: next,
                   updatedAt: Date.now(),
                 });
               }}
@@ -1224,12 +1291,14 @@ function EmptyEndpoints() {
   );
 }
 
-function EmptyChat() {
+function EmptyChat({ ripple = false }: { ripple?: boolean }) {
   return (
     <div className="mx-auto mt-20 flex max-w-md flex-col items-center text-center">
-      <div className="empty-state-flower">
-        <WisteriaMark size={80} />
-      </div>
+      {!ripple && (
+        <div className="empty-state-flower">
+          <WisteriaMark size={80} />
+        </div>
+      )}
       <p className="empty-state-text mt-4 tracking-[0.2em]">語を紡いで</p>
     </div>
   );

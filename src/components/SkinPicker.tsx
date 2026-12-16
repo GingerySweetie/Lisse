@@ -15,6 +15,7 @@ interface Props {
 export default function SkinPicker({ value, onChange }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const rippleOn = value === 'ripple';
   const current = BEDROOM_THEMES.find((t) => t.id === value) ?? null;
 
   useEffect(() => {
@@ -39,9 +40,11 @@ export default function SkinPicker({ value, onChange }: Props) {
         <span
           className="h-3.5 w-3.5 rounded-full ring-1 ring-lavender-200"
           style={{
-            background: current
-              ? `linear-gradient(135deg, ${current.bg}, ${current.ac})`
-              : 'linear-gradient(135deg, hsl(268,32%,93%), hsl(272,28%,78%))',
+            background: rippleOn
+              ? 'linear-gradient(135deg, #E1E8EE, #698AAB)'
+              : current
+                ? `linear-gradient(135deg, ${current.bg}, ${current.ac})`
+                : 'linear-gradient(135deg, hsl(268,32%,93%), hsl(272,28%,78%))',
           }}
         />
         <span
@@ -52,7 +55,7 @@ export default function SkinPicker({ value, onChange }: Props) {
             color: 'hsla(268, 22%, 40%, 0.85)',
           }}
         >
-          {current?.name ?? '默认'}
+          {rippleOn ? 'Ripple' : current?.name ?? '默认'}
         </span>
       </button>
       {open && (
@@ -78,6 +81,25 @@ export default function SkinPicker({ value, onChange }: Props) {
               }}
             />
             <span>默认</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onChange(rippleOn ? null : 'ripple');
+              setOpen(false);
+            }}
+            className={`flex items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12px] transition hover:bg-lavender-50 ${
+              rippleOn ? 'ring-1 ring-ink-400' : ''
+            }`}
+            title="Ripple"
+          >
+            <span
+              className="h-5 w-5 shrink-0 rounded-full ring-1 ring-black/10"
+              style={{
+                background: 'linear-gradient(135deg, #E1E8EE, #698AAB)',
+              }}
+            />
+            <span style={{ color: rippleOn ? '#698AAB' : undefined }}>Ripple</span>
           </button>
           {BEDROOM_THEMES.map((t) => {
             const isOn = current?.id === t.id;
