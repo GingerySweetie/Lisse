@@ -2204,6 +2204,10 @@
   color: var(--color-ink-900);
   overflow-wrap: anywhere;
 }
+.dict-def font:is([size="5"], [size="6"], [size="7"]) {
+  font-size: 1.0625rem;
+  line-height: 1.35;
+}
 .dict-def p {
   margin: 0.4em 0;
 }
