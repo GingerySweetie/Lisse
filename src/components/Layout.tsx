@@ -9,7 +9,7 @@ import { bootstrapWeeklyDiary } from '../lib/weekly-diary';
 import { bootstrapConversationBackup } from '../lib/conversation-backup';
 import { bootstrapProactiveNudge } from '../lib/proactive-nudge';
 import { bootstrapTravelDaemon } from '../lib/travel';
-import { resetStatusBar } from '../lib/status-bar';
+import { syncPageBars } from '../lib/page-bars';
 
 export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -17,16 +17,8 @@ export default function Layout() {
   /** Consult room is fully immersive — no sidebar / clawd chrome. */
   const isConsult = location.pathname.startsWith('/consult');
 
-  // Restore default lavender status bar whenever we land on any non-themed
-  // room route. Consult / chat (skins) manage their own colour.
-  useEffect(() => {
-    if (
-      !location.pathname.startsWith('/consult') &&
-      !location.pathname.startsWith('/chat')
-    ) {
-      void resetStatusBar();
-    }
-  }, [location.pathname]);
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => main.current ? syncPageBars(main.current) : undefined, [location.pathname]);
 
   // Close sidebar if we navigate into consult.
   useEffect(() => {
@@ -118,7 +110,7 @@ export default function Layout() {
       )}
 
       {/* Main */}
-      <main className="relative flex h-full w-full flex-1 flex-col">
+      <main ref={main} className="relative flex h-full w-full flex-1 flex-col">
         {!isConsult && (
           <button
             type="button"

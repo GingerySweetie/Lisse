@@ -20,7 +20,6 @@ import {
 import { CONSULT, resolveConsultSystemPrompt } from '../lib/consult-theme';
 import { newId } from '../lib/id';
 import { styleIdForPersona } from '../lib/persona-style';
-import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
 import { withActiveWork, withChatStream } from '../lib/stream-activity';
 import { createStreamUiBatcher } from '../lib/stream-ui';
 import { availableTools } from '../lib/tools';
@@ -55,9 +54,7 @@ export default function ConsultChatPage() {
   }, []);
 
   useEffect(() => {
-    void setStatusBarColor('#ffffff', true);
     return () => {
-      void resetStatusBar();
       abortRef.current?.abort();
     };
   }, []);
