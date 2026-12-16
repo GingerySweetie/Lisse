@@ -38,7 +38,6 @@ import { beginChatStream, endChatStream } from '../lib/stream-activity';
 import { createStreamUiBatcher } from '../lib/stream-ui';
 import { getBedroomTheme } from '../lib/bedroom-themes';
 import { styleIdForPersona } from '../lib/persona-style';
-import { setStatusBarColor, resetStatusBar } from '../lib/status-bar';
 import { afterkiss, useAfterKiss } from '../lib/afterkiss';
 import type { Attachment, Conversation, Message } from '../types';
 
@@ -773,17 +772,7 @@ export default function ChatPage() {
   const decorVariant = decorVariantForTheme(skinId ?? undefined);
   const toyOn = !!settings?.toyControlEnabled;
 
-  useEffect(() => {
-    if (!skinId) {
-      void resetStatusBar();
-      return undefined;
-    }
-    const t = getBedroomTheme(skinId);
-    void setStatusBarColor(t.bg);
-    return () => {
-      void resetStatusBar();
-    };
-  }, [skinId]);
+
 
   return (
     <div
