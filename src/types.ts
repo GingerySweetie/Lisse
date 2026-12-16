@@ -245,6 +245,12 @@ export interface AppSettings {
   styleUserInject?: 'off' | 'before' | 'after';
   /** Theme preference, future: 'light' | 'dark' | 'auto'. */
   theme: 'light';
+  /**
+   * Light skin for the home splash and the default chat.
+   * A conversation's dark bedroom `chatSkin` still overrides that chat.
+   * Undefined means the original wisteria look.
+   */
+  visualSkin?: 'wisteria' | 'ripple';
 
   // ─── Memory ───
   memoryEnabled: boolean;

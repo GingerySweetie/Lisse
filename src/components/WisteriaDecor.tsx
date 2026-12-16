@@ -123,8 +123,15 @@ export function WisteriaDecor() {
   );
 }
 
-/** The leaf in the upper-right corner. Tap to open the function menu. */
-export function LeafButton({ onClick }: { onClick: () => void }) {
+/** The leaf in the upper-right corner. Tap to open the function menu.
+ *  `plain` keeps the same hit target without the wisteria leaf (Ripple). */
+export function LeafButton({
+  onClick,
+  plain = false,
+}: {
+  onClick: () => void;
+  plain?: boolean;
+}) {
   return (
     <button
       type="button"
@@ -143,6 +150,7 @@ export function LeafButton({ onClick }: { onClick: () => void }) {
         cursor: 'pointer',
       }}
     >
+      {plain ? null : (
       <svg viewBox="0 0 66 140" width="66" height="140" fill="none">
         <path
           d="M36 24 Q48 10 60 18 Q48 32 36 24Z"
@@ -174,6 +182,7 @@ export function LeafButton({ onClick }: { onClick: () => void }) {
           />
         ))}
       </svg>
+      )}
     </button>
   );
 }
