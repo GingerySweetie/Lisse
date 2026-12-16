@@ -217,7 +217,13 @@ export default function DictionaryReader({ book }: { book: Book }) {
         );
 
   if (trail && source) return <DictionaryTrail book={book.id} words={source.keys} current={original}
-    back={() => setTrail(false)} open={id => { setTrail(false); openSearchHit(id, '', true); }} />;
+    title={book.title} back={() => setTrail(false)} open={id => openSearchHit(id, '', true)}>
+      {source.stylesheet && <style>{source.stylesheet}</style>}
+      {error || (ready && rows[0] ? <Definition entry={rows[0]} onClick={event => {
+        const word = event.target instanceof Element ? event.target.closest('a[data-lookup]')?.getAttribute('data-lookup') : null;
+        if (word) { event.preventDefault(); runSearch(word); }
+      }}/> : '正在取出释义…')}
+    </DictionaryTrail>;
   const sourceLabel = dictSourceLabel(book.dictSource);
 
   return (
