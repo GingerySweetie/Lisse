@@ -166,10 +166,10 @@ export default function DictionaryReader({ book }: { book: Book }) {
     setSuggestOpen(false);
   }
 
-  function runSearch(raw = query) {
+  function runSearch(raw = query, exactOnly = false) {
     if (!source) return;
     const hit = findEntry(source, raw);
-    if (!hit) {
+    if (!hit || (exactOnly && !hit.exact)) {
       setNotice(`没有「${raw.trim()}」`);
       setSuggestOpen(false);
       return;
@@ -221,7 +221,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
       {source.stylesheet && <style>{source.stylesheet}</style>}
       {error || (ready && rows[0] ? <Definition entry={rows[0]} onClick={event => {
         const word = event.target instanceof Element ? event.target.closest('a[data-lookup]')?.getAttribute('data-lookup') : null;
-        if (word) { event.preventDefault(); runSearch(word); }
+        if (word) { event.preventDefault(); runSearch(word, event.target instanceof Element && !!event.target.closest('a[filepos]')); }
       }}/> : '正在取出释义…')}
     </DictionaryTrail>;
   const sourceLabel = dictSourceLabel(book.dictSource);
@@ -385,7 +385,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
                     if (!link) return;
                     event.preventDefault();
                     const word = link.getAttribute('data-lookup');
-                    if (word) runSearch(word);
+                    if (word) runSearch(word, link.hasAttribute('filepos'));
                   }}
                 />
               </li>

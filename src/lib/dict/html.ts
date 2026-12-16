@@ -24,7 +24,10 @@ export function lookupWordFromHref(href: string): string | null {
 
 function rewriteAnchor(el: Element) {
   const href = el.getAttribute('href') ?? '';
-  const lookup = lookupWordFromHref(href);
+  // Existing MOBI imports retain Palm filepos anchors, but not the source
+  // byte-offset table. OALD reference links display the target heading.
+  const palmLink = !href && /^\d+$/.test(el.getAttribute('filepos') ?? '');
+  const lookup = lookupWordFromHref(href) || (palmLink ? el.textContent?.trim() : null);
   if (lookup) {
     el.setAttribute('href', '#');
     el.setAttribute('data-lookup', lookup);
