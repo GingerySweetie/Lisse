@@ -234,12 +234,26 @@ export default function DictionaryReader({ book }: { book: Book }) {
           书架
         </Link>
         <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
           <h2
             className="truncate text-base font-normal tracking-wide text-ink-900"
             style={{ fontFamily: 'var(--font-serif)' }}
           >
             {book.title}
           </h2>
+          {sections.length > 1 && (
+            <select aria-label="词典分区" value={section?.name ?? ''} className="shrink-0 bg-transparent py-1 text-xs text-ink-500"
+              onChange={event => {
+                const next = sections.find(item => item.name === event.target.value);
+                if (!next || next === section) return;
+                jump(0);
+                setOriginal(next.ids[0] ?? 0);
+                setExpanded(false);
+              }}>
+              {sections.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+          )}
+          </div>
           <div className="truncate text-[11px] font-light text-ink-500">
             词典 · {sourceLabel}
             {total > 0 ? ` · ${total.toLocaleString('en-US')} 条` : ''}
@@ -250,7 +264,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
         <button aria-label="查词" aria-expanded={searching} className="p-2 text-ink-500" onClick={() => setSearching(!searching)}><Search size={18}/></button>
       </header>
 
-      <div className="relative z-20 shrink-0 border-b border-lavender-100/70 bg-white/50 px-3 py-3 md:px-6">
+      {(searching || (mode === 'entry' && session) || notice) && <div className="relative z-20 shrink-0 border-b border-lavender-100/70 bg-white/50 px-3 py-3 md:px-6">
         {searching && <form
           className="relative mx-auto max-w-2xl"
           onSubmit={(event) => {
@@ -299,16 +313,11 @@ export default function DictionaryReader({ book }: { book: Book }) {
             </ul>
           )}
         </form>}
-        {sections.length > 1 && <nav aria-label="词典分区" className="mx-auto mt-2 flex max-w-2xl gap-3">
-          {sections.map(item => <button type="button" key={item.name} aria-pressed={item === section}
-            className={item === section ? 'font-bold' : ''}
-            onClick={() => { jump(0); setOriginal(item.ids[0] ?? 0); }}>{item.name}</button>)}
-        </nav>}
         {mode === 'entry' && pager}
         {notice && (
           <p className="mx-auto mt-2 max-w-2xl text-xs text-ink-500">{notice}</p>
         )}
-      </div>
+      </div>}
 
       <div className="flex min-h-0 flex-1">
       <div ref={scrollerRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 pt-4 md:px-6" style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}>
