@@ -7,18 +7,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 
-/**
- * Native bridge for painting the status bar AND bottom navigation bar
- * with the same colour, so each app page can extend its palette all the
- * way to the phone edges without going edge-to-edge (which caused MIUI
- * WindowInsets sync issues).
- *
- * JS API: SystemBars.setColor({ color: '#DCC9EA', dark: true })
- *   color  — hex string, applied to both statusBarColor and
- *            navigationBarColor
- *   dark   — true when the supplied colour is LIGHT (dark icons render
- *            on top). false for dark backgrounds (light icons).
- */
+/** Tint the two existing system bars without changing window geometry. */
 @CapacitorPlugin(name = "SystemBars")
 class SystemBarsPlugin : Plugin() {
 
@@ -38,13 +27,15 @@ class SystemBarsPlugin : Plugin() {
         a.runOnUiThread {
             try {
                 val parsed = Color.parseColor(color)
+                val bottom = Color.parseColor(call.getString("navigationColor") ?: color)
+                val bottomDark = call.getBoolean("navigationDark", dark) ?: dark
                 @Suppress("DEPRECATION")
                 a.window.statusBarColor = parsed
                 @Suppress("DEPRECATION")
-                a.window.navigationBarColor = parsed
+                a.window.navigationBarColor = bottom
                 val controller = WindowInsetsControllerCompat(a.window, a.window.decorView)
                 controller.isAppearanceLightStatusBars = dark
-                controller.isAppearanceLightNavigationBars = dark
+                controller.isAppearanceLightNavigationBars = bottomDark
                 call.resolve()
             } catch (e: IllegalArgumentException) {
                 call.reject("invalid color: $color")
