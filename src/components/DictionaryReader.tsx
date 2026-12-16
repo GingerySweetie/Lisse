@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, GitBranch } from 'lucide-react';
 import {
   bandAt,
   DICT_PAGE_SIZE,
@@ -8,6 +8,7 @@ import {
   pageStartFor,
   suggest,
 } from '../lib/dict/bands';
+import DictionaryTrail, { recordLookup } from './DictionaryTrail';
 import { dictionarySections } from '../lib/dict/sections';
 import { sanitizeDefinitionHtml } from '../lib/dict/html';
 import { embedLocalMedia, localMediaRefs } from '../lib/dict/media';
@@ -23,6 +24,14 @@ export default function DictionaryReader({ book }: { book: Book }) {
   const [original, setOriginal] = useState(book.lastPosition ?? 0);
   const [focus, setFocus] = useState<number | null>(null);
   const [mode, setMode] = useState<'page' | 'entry'>('page');
+  const [searching, setSearching] = useState(false);
+  const [trail, setTrail] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const anchor = useRef<number | null>(null);
+  function visit(id: number) {
+    void recordLookup(book.id, anchor.current, id).catch(() => setNotice('路径保存失败'));
+    anchor.current = id;
+  }
   const [query, setQuery] = useState('');
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -135,6 +144,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
   }
 
   function openAt(index: number, nextMode: 'page' | 'entry', note = '') {
+    if (nextMode === 'entry' && section) visit(section.ids[index] ?? 0);
     setCursor(index);
     setFocus(index);
     setMode(nextMode);
@@ -144,7 +154,10 @@ export default function DictionaryReader({ book }: { book: Book }) {
     if (head) setQuery(head);
   }
 
-  function openSearchHit(id: number, note = '') {
+  function openSearchHit(id: number, note = '', revisit = false) {
+    if (!revisit) visit(id);
+    else anchor.current = id;
+    setSearching(false);
     setOriginal(id);
     setMode('entry');
     setFocus(sections.find(item => item.positions.has(id))?.positions.get(id) ?? null);
@@ -203,6 +216,8 @@ export default function DictionaryReader({ book }: { book: Book }) {
           />
         );
 
+  if (trail && source) return <DictionaryTrail book={book.id} words={source.keys} current={original}
+    back={() => setTrail(false)} open={id => { setTrail(false); openSearchHit(id, '', true); }} />;
   const sourceLabel = dictSourceLabel(book.dictSource);
 
   return (
@@ -231,10 +246,12 @@ export default function DictionaryReader({ book }: { book: Book }) {
             {letter ? ` · ${letter.label}${prefix && prefix.label !== letter.label ? ` / ${prefix.label}` : ''}` : ''}
           </div>
         </div>
+        <button aria-label="查词路径" disabled={!source} className="p-2 text-ink-500" onClick={() => { if (anchor.current === null && source?.keys[original]) visit(original); setTrail(true); }}><GitBranch size={17}/></button>
+        <button aria-label="查词" aria-expanded={searching} className="p-2 text-ink-500" onClick={() => setSearching(!searching)}><Search size={18}/></button>
       </header>
 
       <div className="relative z-20 shrink-0 border-b border-lavender-100/70 bg-white/50 px-3 py-3 md:px-6">
-        <form
+        {searching && <form
           className="relative mx-auto max-w-2xl"
           onSubmit={(event) => {
             event.preventDefault();
@@ -246,6 +263,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-500"
           />
           <input
+            autoFocus
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -280,46 +298,20 @@ export default function DictionaryReader({ book }: { book: Book }) {
               ))}
             </ul>
           )}
-        </form>
+        </form>}
         {sections.length > 1 && <nav aria-label="词典分区" className="mx-auto mt-2 flex max-w-2xl gap-3">
           {sections.map(item => <button type="button" key={item.name} aria-pressed={item === section}
             className={item === section ? 'font-bold' : ''}
             onClick={() => { jump(0); setOriginal(item.ids[0] ?? 0); }}>{item.name}</button>)}
         </nav>}
-        {section?.name === '正文' && session && session.bands.length > 0 && (
-          <div className="mx-auto mt-3 max-w-2xl">
-            <ThicknessBar
-              bands={session.bands}
-              cursor={cursor}
-              label="字母厚度"
-              onJump={jump}
-            />
-            {letter && letter.children.length > 0 && (
-              <div className="mt-2">
-                <div className="mb-1 text-[11px] text-ink-500">
-                  {letter.label} 共 {letter.count.toLocaleString('en-US')} 条 · 占正文 {(100 * letter.count / Math.max(1, total)).toFixed(2)}%
-                  {prefix ? ` · ${prefix.label} 有 ${prefix.count.toLocaleString('en-US')} 条（占 ${letter.label} 的 ${(100 * prefix.count / letter.count).toFixed(2)}%）` : ''}
-                </div>
-                <ThicknessBar
-                  bands={letter.children}
-                  cursor={cursor}
-                  label={`${letter.label} 的分布`}
-                  onJump={jump}
-                />
-              </div>
-            )}
-            <p className="mt-1.5 text-[11px] leading-relaxed text-ink-500">
-              字母越宽，词越多。点开一个字母，再按第二字母的厚度跳——比如 S 的末段是 SY。
-            </p>
-          </div>
-        )}
         {mode === 'entry' && pager}
         {notice && (
           <p className="mx-auto mt-2 max-w-2xl text-xs text-ink-500">{notice}</p>
         )}
       </div>
 
-      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-3 pt-4 md:px-6" style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}>
+      <div className="flex min-h-0 flex-1">
+      <div ref={scrollerRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 pt-4 md:px-6" style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}>
         <div className="mx-auto max-w-2xl">
           {error && (
             <p className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-600">{error}</p>
@@ -387,6 +379,11 @@ export default function DictionaryReader({ book }: { book: Book }) {
           {mode === 'page' && ready && pager}
         </div>
       </div>
+      {section?.name === '正文' && session && <aside className="flex min-h-0 shrink-0 border-l border-lavender-100 bg-white/45">
+        {expanded && letter && <ThicknessBar key={letter.start} bands={letter.children} cursor={cursor} label={letter.label + ' 的分布'} onJump={jump}/>}
+        <ThicknessBar bands={session.bands} cursor={cursor} label="字母厚度" onJump={index => { setExpanded(true); jump(index); }}/>
+      </aside>}
+      </div>
     </div>
   );
 }
@@ -403,30 +400,34 @@ function ThicknessBar({
   onJump: (index: number) => void;
 }) {
   const total = bands.reduce((sum, band) => sum + band.count, 0);
-  return (
-    <div className="dict-thickness" role="group" aria-label={label}>
-      {bands.map((band) => {
-        const active = cursor >= band.start && cursor < band.start + band.count;
-        const share = band.count / Math.max(1, total);
-        // Give every label a touch target, then add a proportional share of two screens.
-        const basis = `calc(2.25rem + ${share * 200}%)`;
-        return (
-          <button
-            key={`${band.start}-${band.label}`}
-            type="button"
-            className={active ? 'is-active' : undefined}
-            style={{ flex: `0 0 ${basis}`, minWidth: `${Math.max(2.25, [...band.label].length * 0.8)}rem` }}
-            title={band.title ?? `${band.label} · ${band.count.toLocaleString('en-US')} 条`}
-            aria-pressed={active}
-            onContextMenu={(event) => { event.preventDefault(); onJump(band.start); }}
-            onClick={() => onJump(band.start)}
-          >
-            <span>{band.label}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
+  const rail = useRef<HTMLDivElement>(null);
+  const pointer = useRef<number | null>(null);
+  const activeStart = bandAt(bands, cursor)?.start;
+  useEffect(() => {
+    const el = rail.current;
+    const active = el?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!el || !active || pointer.current !== null) return;
+    const offset = active.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    if (offset < 0 || offset + active.offsetHeight > el.clientHeight) el.scrollTop += offset - el.clientHeight / 2;
+  }, [activeStart]);
+  function choose(y: number) {
+    const el = rail.current;
+    if (!el) return;
+    const box = el.getBoundingClientRect();
+    if (y < box.top + 14) el.scrollTop -= 12;
+    if (y > box.bottom - 14) el.scrollTop += 12;
+    const hit = document.elementFromPoint(box.left + box.width / 2, Math.max(box.top + 1, Math.min(y, box.bottom - 1)))?.closest('button');
+    if (hit && el.contains(hit) && hit.dataset.start !== undefined) onJump(Number(hit.dataset.start));
+  }
+  return <div ref={rail} role="group" aria-label={label} className="flex h-full w-9 touch-none select-none flex-col overflow-y-auto overscroll-contain text-xs text-ink-700"
+    onPointerDown={e => { if (!e.isPrimary || e.button !== 0) return; pointer.current=e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); choose(e.clientY); }}
+    onPointerMove={e => { if (pointer.current === e.pointerId) choose(e.clientY); }}
+    onLostPointerCapture={() => { pointer.current=null; }}>
+    {bands.map(band => <button type="button" key={band.start} data-start={band.start} aria-pressed={band.start===activeStart}
+      title={band.label + ' · ' + band.count + ' 条'} className={'border-b border-lavender-100 ' + (band.start === activeStart ? 'bg-lavender-200' : '')}
+      style={{ flex: band.count + ' 0 20px', minHeight: 20 + 64 * band.count / Math.max(1,total) }}
+      onClick={e => { if (e.detail===0) onJump(band.start); }}>{band.label}</button>)}
+  </div>;
 }
 
 function Pager({
