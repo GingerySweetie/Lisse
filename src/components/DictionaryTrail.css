@@ -1,3 +1,25 @@
 .dict-star-sea {
-  background-color: #fbe7f1;
+  isolation: isolate;
+  overflow: hidden;
+  background: #fbe7f1;
+}
+
+.dict-star-sea::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -16px;
+  pointer-events: none;
+  background: url('./dictionary-stars.svg') center / cover no-repeat;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dict-star-sea::before {
+    animation: stardust-drift 11s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes stardust-drift {
+  from { transform: translate(-6px, 5px); }
+  to { transform: translate(7px, -8px); }
 }
