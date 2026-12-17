@@ -10,6 +10,7 @@ import com.gingery.wisteria.plugins.AccessibilityCapturePlugin
 import com.gingery.wisteria.plugins.BillSnifferPlugin
 import com.gingery.wisteria.plugins.FileSaverPlugin
 import com.gingery.wisteria.plugins.InAppBrowserPlugin
+import com.gingery.wisteria.plugins.LauncherIconPlugin
 import com.gingery.wisteria.plugins.ShareIntentPlugin
 import com.gingery.wisteria.plugins.SleepEstimatePlugin
 import com.gingery.wisteria.plugins.StepCounterPlugin
@@ -27,6 +28,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(InAppBrowserPlugin::class.java)
         registerPlugin(FileSaverPlugin::class.java)
         registerPlugin(SystemBarsPlugin::class.java)
+        registerPlugin(LauncherIconPlugin::class.java)
         super.onCreate(savedInstanceState)
 
         // Capacitor 8's BridgeActivity calls

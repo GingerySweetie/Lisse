@@ -10,7 +10,8 @@ import {
   X,
   Check,
 } from 'lucide-react';
-import { db } from '../db';
+import { db, getSettings } from '../db';
+import rippleBrandIcon from '../assets/ripple/icon-round.png';
 import { createConversation, deleteConversation } from '../lib/chat';
 import { rememberConversationPresence } from '../lib/data-presence';
 import { relativeTime } from '../lib/format';
@@ -23,6 +24,8 @@ import WisteriaMark from './WisteriaMark';
 export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const navigate = useNavigate();
   const { conversationId: activeId } = useParams();
+  const settings = useLiveQuery(() => getSettings(), [], null);
+  const ripple = settings?.visualSkin === 'ripple';
 
   // No default `[]` — undefined means "still loading" / Dexie-blocked so we
   // don't flash an empty list (looks like a wipe after SW update).
@@ -200,7 +203,17 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <div className="border-b border-lavender-100/70 px-5 pt-6 pb-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <WisteriaMark size={28} tone="inline" className="sidebar-brand-mark" />
+            {ripple ? (
+              <img
+                src={rippleBrandIcon}
+                alt=""
+                width={32}
+                height={32}
+                className="sidebar-brand-icon"
+              />
+            ) : (
+              <WisteriaMark size={28} tone="inline" className="sidebar-brand-mark" />
+            )}
             <span
               className="text-[20px] italic tracking-wider text-[var(--side-title)]"
               style={{
@@ -208,7 +221,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                 fontWeight: 500,
               }}
             >
-              Wisteria
+              {ripple ? 'Ripple' : 'Wisteria'}
             </span>
           </div>
           <div className="flex items-center gap-1">

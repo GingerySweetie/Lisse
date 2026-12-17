@@ -36,6 +36,14 @@
   color: #9d6ebd;
 }
 
+.sidebar-brand-icon {
+  display: block;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
 .side-drawer {
   background: var(--side-drawer);
   box-shadow: 4px 0 24px rgba(var(--side-accent), 0.16);
