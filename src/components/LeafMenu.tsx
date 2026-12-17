@@ -36,7 +36,7 @@ export default function LeafMenu({ open, onClose, children }: Props) {
         position: 'fixed',
         inset: 0,
         zIndex: 50,
-        background: 'hsla(268, 28%, 18%, 0.18)',
+        background: 'var(--fn-scrim)',
         backdropFilter: 'blur(4px)',
         WebkitBackdropFilter: 'blur(4px)',
         animation: 'leafFadeIn 180ms ease-out both',
@@ -52,11 +52,10 @@ export default function LeafMenu({ open, onClose, children }: Props) {
           width: 'min(92vw, 320px)',
           maxHeight: 'calc(100vh - 32px)',
           overflowY: 'auto',
-          background: 'hsla(270, 30%, 96%, 0.94)',
-          border: '1px solid hsla(270, 30%, 78%, 0.4)',
+          background: 'var(--fn-bg)',
+          border: '1px solid var(--fn-border)',
           borderRadius: 16,
-          boxShadow:
-            '0 10px 28px hsla(270, 30%, 35%, 0.18), 0 0 0 1px hsla(270, 30%, 88%, 0.45) inset',
+          boxShadow: 'var(--fn-shadow)',
           backdropFilter: 'blur(24px)',
           WebkitBackdropFilter: 'blur(24px)',
           padding: '12px 14px 16px',
@@ -70,7 +69,7 @@ export default function LeafMenu({ open, onClose, children }: Props) {
             justifyContent: 'space-between',
             paddingBottom: 8,
             marginBottom: 6,
-            borderBottom: '1px solid hsla(270, 25%, 80%, 0.3)',
+            borderBottom: '1px solid var(--fn-line)',
           }}
         >
           <span
@@ -78,7 +77,7 @@ export default function LeafMenu({ open, onClose, children }: Props) {
               fontFamily: "'Cormorant Garamond', serif",
               fontStyle: 'italic',
               fontSize: 14,
-              color: 'hsla(268, 30%, 38%, 0.85)',
+              color: 'var(--fn-title)',
               letterSpacing: '0.06em',
             }}
           >
@@ -92,7 +91,7 @@ export default function LeafMenu({ open, onClose, children }: Props) {
               background: 'transparent',
               border: 0,
               cursor: 'pointer',
-              color: 'hsla(268, 20%, 50%, 0.6)',
+              color: 'var(--fn-muted)',
               padding: 4,
               borderRadius: 8,
               display: 'inline-flex',

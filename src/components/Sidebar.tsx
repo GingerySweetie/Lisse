@@ -200,9 +200,9 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <div className="border-b border-lavender-100/70 px-5 pt-6 pb-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <WisteriaMark size={28} tone="inline" />
+            <WisteriaMark size={28} tone="inline" className="sidebar-brand-mark" />
             <span
-              className="text-[20px] italic tracking-wider text-[#5a4060]"
+              className="text-[20px] italic tracking-wider text-[var(--side-title)]"
               style={{
                 fontFamily: 'var(--font-display)',
                 fontWeight: 500,
@@ -252,7 +252,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <button
             type="button"
             onClick={() => handleNewInGroup(null)}
-            className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-[rgba(176,138,204,0.2)] bg-[rgba(176,138,204,0.12)] px-4 py-2.5 text-[13px] font-light text-[#7a5a88] transition hover:bg-[rgba(176,138,204,0.18)]"
+            className="side-new mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-light transition"
             style={{ fontFamily: 'var(--font-serif)' }}
           >
             <span className="text-base font-light">＋</span>
@@ -296,26 +296,26 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                     <button
                       type="button"
                       onClick={() => toggleGroupSelect(groupIds)}
-                      className="shrink-0 text-[#9a80aa] transition hover:text-[#5a4060]"
+                      className="shrink-0 text-[var(--side-check)] transition hover:text-[var(--side-title)]"
                       aria-label={groupAllSelected ? '取消全选该分组' : '全选该分组'}
                     >
                       {groupAllSelected ? (
-                        <span className="flex h-4 w-4 items-center justify-center rounded bg-[rgba(176,138,204,0.5)] text-white">
+                        <span className="side-check-on flex h-4 w-4 items-center justify-center rounded text-white">
                           <Check size={10} strokeWidth={3} />
                         </span>
                       ) : groupSomeSelected ? (
-                        <span className="flex h-4 w-4 items-center justify-center rounded border border-[rgba(176,138,204,0.6)] bg-[rgba(176,138,204,0.15)]">
-                          <span className="h-1.5 w-2.5 rounded-sm bg-[rgba(176,138,204,0.8)]" />
+                        <span className="side-check-some flex h-4 w-4 items-center justify-center rounded">
+                          <span className="side-check-bar h-1.5 w-2.5 rounded-sm" />
                         </span>
                       ) : (
-                        <span className="flex h-4 w-4 items-center justify-center rounded border border-[rgba(176,138,204,0.3)]" />
+                        <span className="side-check-off flex h-4 w-4 items-center justify-center rounded" />
                       )}
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => toggleCollapse(g.key)}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px] text-[#6a5070] transition hover:text-ink-700"
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px] text-[var(--side-group)] transition hover:text-[var(--side-title)]"
                   >
                     <ChevronRight
                       size={10}
@@ -335,7 +335,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                       {g.label}
                     </span>
                   </button>
-                  <span className="rounded-lg bg-[rgba(176,138,204,0.1)] px-2 py-0.5 text-[11px] font-light text-[#b0a0b8]">
+                  <span className="side-count rounded-lg px-2 py-0.5 text-[11px] font-light">
                     {g.conversations.length}
                   </span>
                   {!editMode && (
@@ -364,30 +364,28 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                             <button
                               type="button"
                               onClick={() => toggleSelectConv(conv.id)}
-                              className={`flex w-full items-center gap-3 px-5 py-2.5 pl-11 text-left transition ${
-                                isChecked
-                                  ? 'bg-[rgba(176,138,204,0.12)]'
-                                  : 'hover:bg-[rgba(176,138,204,0.06)]'
+                              className={`side-row flex w-full items-center gap-3 px-5 py-2.5 pl-11 text-left transition ${
+                                isChecked ? 'is-on' : ''
                               }`}
                             >
                               {/* Checkbox */}
                               <span className="shrink-0">
                                 {isChecked ? (
-                                  <span className="flex h-4 w-4 items-center justify-center rounded bg-[rgba(176,138,204,0.6)] text-white">
+                                  <span className="side-check-on flex h-4 w-4 items-center justify-center rounded text-white">
                                     <Check size={10} strokeWidth={3} />
                                   </span>
                                 ) : (
-                                  <span className="flex h-4 w-4 items-center justify-center rounded border border-[rgba(176,138,204,0.35)]" />
+                                  <span className="side-check-off flex h-4 w-4 items-center justify-center rounded" />
                                 )}
                               </span>
                               <div className="min-w-0 flex-1">
-                                <div className="truncate text-[14px] font-light leading-tight text-[#4a3550]">
+                                <div className="truncate text-[14px] font-light leading-tight text-[var(--side-row)]">
                                   {conv.title}
                                 </div>
-                                <div className="mt-1 text-[11px] font-light text-[#b8a8c0]">
+                                <div className="mt-1 text-[11px] font-light text-[var(--side-time)]">
                                   {relativeTime(conv.updatedAt)}
                                   {conv.source && conv.source !== 'native' && (
-                                    <span className="ml-1.5 rounded bg-[rgba(176,138,204,0.15)] px-1 py-0.5 text-[10px] text-[#9a80aa]">
+                                    <span className="side-count ml-1.5 rounded px-1 py-0.5 text-[10px]">
                                       {conv.source === 'claude' ? 'Claude' : conv.source === 'chatgpt' ? 'ChatGPT' : conv.source}
                                     </span>
                                   )}
@@ -404,17 +402,15 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                           <NavLink
                             to={`/chat/${conv.id}`}
                             onClick={() => onNavigate?.()}
-                            className={`group flex items-center justify-between gap-2 px-5 py-2.5 pl-11 transition ${
-                              isActive
-                                ? 'bg-[rgba(176,138,204,0.1)]'
-                                : 'hover:bg-[rgba(176,138,204,0.06)]'
+                            className={`side-row group flex items-center justify-between gap-2 px-5 py-2.5 pl-11 transition ${
+                              isActive ? 'is-on' : ''
                             }`}
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-[14px] font-light leading-tight text-[#4a3550]">
+                              <div className="truncate text-[14px] font-light leading-tight text-[var(--side-row)]">
                                 {conv.title}
                               </div>
-                              <div className="mt-1 text-[11px] font-light text-[#b8a8c0]">
+                              <div className="mt-1 text-[11px] font-light text-[var(--side-time)]">
                                 {relativeTime(conv.updatedAt)}
                               </div>
                             </div>
@@ -446,18 +442,18 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <button
               type="button"
               onClick={isAllSelected ? clearSelection : selectAll}
-              className="flex items-center gap-1.5 text-[12px] text-[#7a5a88] transition hover:text-[#5a4060]"
+              className="flex items-center gap-1.5 text-[12px] text-[var(--side-btn)] transition hover:text-[var(--side-title)]"
             >
               {isAllSelected ? (
-                <span className="flex h-4 w-4 items-center justify-center rounded bg-[rgba(176,138,204,0.6)] text-white">
+                <span className="side-check-on flex h-4 w-4 items-center justify-center rounded text-white">
                   <Check size={10} strokeWidth={3} />
                 </span>
               ) : (
-                <span className="flex h-4 w-4 items-center justify-center rounded border border-[rgba(176,138,204,0.4)]" />
+                <span className="side-check-off flex h-4 w-4 items-center justify-center rounded" />
               )}
               全选
             </button>
-            <span className="text-[12px] text-[#b0a0b8]">
+            <span className="text-[12px] text-[var(--side-muted)]">
               {selected.size > 0 ? `已选 ${selected.size} 条` : '未选'}
             </span>
           </div>
@@ -479,7 +475,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <select
               value={movePersonaId}
               onChange={(e) => setMovePersonaId(e.target.value)}
-              className="min-w-0 flex-1 rounded-xl border border-[rgba(176,138,204,0.3)] bg-white px-2 py-1.5 text-[12px] text-[#5a4060] focus:border-[rgba(176,138,204,0.6)] focus:outline-none"
+              className="side-field min-w-0 flex-1 rounded-xl px-2 py-1.5 text-[12px] focus:outline-none"
               style={{ fontFamily: 'var(--font-serif)' }}
             >
               <option value="">移动到人格…</option>
@@ -493,7 +489,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
               type="button"
               onClick={handleMoveToPersona}
               disabled={selected.size === 0 || !movePersonaId}
-              className="flex shrink-0 items-center gap-1 rounded-xl border border-[rgba(176,138,204,0.3)] bg-[rgba(176,138,204,0.1)] px-3 py-1.5 text-[12px] text-[#7a5a88] transition hover:bg-[rgba(176,138,204,0.2)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="side-new flex shrink-0 items-center gap-1 rounded-xl px-3 py-1.5 text-[12px] transition disabled:cursor-not-allowed disabled:opacity-40"
               style={{ fontFamily: 'var(--font-serif)' }}
               title="移动到所选人格"
             >
@@ -509,7 +505,7 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <button
             type="button"
             onClick={toggleNav}
-            className="flex w-full items-center justify-between px-5 py-2.5 text-[12px] text-[#a090aa] transition hover:text-[#7a5a88]"
+            className="flex w-full items-center justify-between px-5 py-2.5 text-[12px] text-[var(--side-nav-dim)] transition hover:text-[var(--side-btn)]"
             style={{ fontFamily: 'var(--font-serif)' }}
             aria-label={navCollapsed ? '展开功能菜单' : '收起功能菜单'}
           >
@@ -547,10 +543,8 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                   to={item.to}
                   onClick={() => onNavigate?.()}
                   className={({ isActive }) =>
-                    `flex items-center gap-3 px-5 py-2 text-[13px] transition ${
-                      isActive
-                        ? 'bg-[rgba(176,138,204,0.08)] text-[#5a4060]'
-                        : 'text-[#7a6a82] hover:bg-[rgba(176,138,204,0.04)] hover:text-[#5a4060]'
+                    `side-nav flex items-center gap-3 px-5 py-2 text-[13px] transition ${
+                      isActive ? 'is-on' : ''
                     }`
                   }
                   style={{ fontFamily: 'var(--font-serif)' }}

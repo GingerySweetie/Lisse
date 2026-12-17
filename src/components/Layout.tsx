@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { getSettings } from '../db';
 import Sidebar from './Sidebar';
+import './ripple/ripple.css';
 import ErrorBoundary from './ErrorBoundary';
 import ClawdPet from './clawd/ClawdPet';
 import { bootstrapBehavior, recordVisibilityChange } from '../lib/behavior';
@@ -17,8 +20,17 @@ export default function Layout() {
   /** Consult room is fully immersive — no sidebar / clawd chrome. */
   const isConsult = location.pathname.startsWith('/consult');
 
+  const settings = useLiveQuery(() => getSettings(), [], null);
+  const ripple = settings?.visualSkin === 'ripple';
+  useEffect(() => {
+    document.documentElement.classList.toggle('skin-ripple', ripple);
+  }, [ripple]);
+
   const main = useRef<HTMLElement>(null);
-  useEffect(() => main.current ? syncPageBars(main.current) : undefined, [location.pathname]);
+  useEffect(
+    () => (main.current ? syncPageBars(main.current) : undefined),
+    [location.pathname, ripple],
+  );
 
   // Close sidebar if we navigate into consult.
   useEffect(() => {
@@ -97,13 +109,9 @@ export default function Layout() {
       {/* Sidebar — hidden entirely on consult routes */}
       {!isConsult && (
         <aside
-          className={`fixed inset-y-0 left-0 z-40 w-[82%] max-w-[340px] transform shadow-[4px_0_24px_rgba(90,50,100,0.1)] transition-transform duration-300 md:relative md:w-72 md:max-w-none md:translate-x-0 md:shadow-none ${
+          className={`side-drawer fixed inset-y-0 left-0 z-40 w-[82%] max-w-[340px] transform transition-transform duration-300 md:relative md:w-72 md:max-w-none md:translate-x-0 ${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
-          style={{
-            background:
-              'linear-gradient(180deg, #f8f2fb 0%, #f3ecf6 40%, #f0e8f3 100%)',
-          }}
         >
           <Sidebar onNavigate={() => setSidebarOpen(false)} />
         </aside>

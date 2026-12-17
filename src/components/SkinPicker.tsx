@@ -52,7 +52,7 @@ export default function SkinPicker({ value, onChange }: Props) {
             fontSize: 11,
             letterSpacing: '0.04em',
             fontFamily: 'var(--font-serif)',
-            color: 'hsla(268, 22%, 40%, 0.85)',
+            color: 'var(--fn-chip-text)',
           }}
         >
           {rippleOn ? 'Ripple' : current?.name ?? '默认'}

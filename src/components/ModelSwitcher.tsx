@@ -23,7 +23,7 @@ export default function ModelSwitcher({ endpointId, model, onChange }: Props) {
       <span
         style={{
           fontSize: 11,
-          color: 'hsla(268, 20%, 50%, 0.65)',
+          color: 'var(--fn-muted)',
           fontFamily: 'var(--font-serif)',
         }}
       >
@@ -37,7 +37,7 @@ export default function ModelSwitcher({ endpointId, model, onChange }: Props) {
       <span
         style={{
           fontSize: 11,
-          color: 'hsla(268, 20%, 50%, 0.65)',
+          color: 'var(--fn-muted)',
           fontFamily: 'var(--font-serif)',
         }}
       >
@@ -75,14 +75,10 @@ export default function ModelSwitcher({ endpointId, model, onChange }: Props) {
               padding: '5px 9px',
               borderRadius: 999,
               border: on
-                ? '1px solid hsla(268, 35%, 55%, 0.55)'
-                : '1px solid hsla(270, 25%, 78%, 0.55)',
-              background: on
-                ? 'hsla(270, 40%, 92%, 0.98)'
-                : 'hsla(270, 30%, 97%, 0.9)',
-              color: on
-                ? 'hsla(268, 35%, 32%, 0.95)'
-                : 'hsla(268, 22%, 40%, 0.85)',
+                ? '1px solid var(--fn-chip-on-border)'
+                : '1px solid var(--fn-chip-border)',
+              background: on ? 'var(--fn-chip-on-bg)' : 'var(--fn-chip-bg)',
+              color: on ? 'var(--fn-chip-on-text)' : 'var(--fn-chip-text)',
               cursor: 'pointer',
               fontFamily: 'var(--font-serif)',
               maxWidth: '100%',

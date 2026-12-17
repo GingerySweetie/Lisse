@@ -1146,13 +1146,13 @@ export default function ChatPage() {
                   borderRadius: 999,
                   border: toyOn
                     ? '1px solid hsla(340, 45%, 55%, 0.55)'
-                    : '1px solid hsla(270, 25%, 78%, 0.55)',
+                    : '1px solid var(--fn-chip-border)',
                   background: toyOn
                     ? 'hsla(340, 40%, 92%, 0.95)'
-                    : 'hsla(270, 30%, 96%, 0.9)',
+                    : 'var(--fn-chip-bg)',
                   color: toyOn
                     ? 'hsla(340, 40%, 38%, 0.95)'
-                    : 'hsla(268, 22%, 40%, 0.85)',
+                    : 'var(--fn-chip-text)',
                   cursor: 'pointer',
                   fontFamily: 'var(--font-serif)',
                 }}
@@ -1175,9 +1175,9 @@ export default function ChatPage() {
                   letterSpacing: '0.04em',
                   padding: '4px 10px',
                   borderRadius: 999,
-                  border: '1px solid hsla(270, 25%, 78%, 0.55)',
-                  background: 'hsla(270, 30%, 96%, 0.9)',
-                  color: 'hsla(268, 22%, 40%, 0.85)',
+                  border: '1px solid var(--fn-chip-border)',
+                  background: 'var(--fn-chip-bg)',
+                  color: 'var(--fn-chip-text)',
                   cursor: 'pointer',
                   fontFamily: 'var(--font-serif)',
                 }}
@@ -1259,7 +1259,7 @@ function MenuRow({
       <span
         style={{
           fontSize: 11,
-          color: 'hsla(268, 22%, 48%, 0.7)',
+          color: 'var(--fn-label)',
           letterSpacing: '0.08em',
           width: 36,
           flexShrink: 0,

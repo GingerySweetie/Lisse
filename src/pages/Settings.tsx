@@ -1815,7 +1815,7 @@ function EndpointEditor({ endpoint, onClose }: EditorProps) {
       onClick={onClose}
     >
       <div
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white/95 p-5 shadow-xl backdrop-blur-md md:rounded-2xl"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-[var(--surface)] p-5 shadow-xl backdrop-blur-md md:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="text-lg font-semibold text-ink-900">

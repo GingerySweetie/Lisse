@@ -1,3 +1,107 @@
+/* Shared chrome tokens. Defaults keep the wisteria look; html.skin-ripple
+   swaps them for the fog-blue palette. Portals on body inherit these
+   because the class sits on the document element. */
+
+:root {
+  --side-drawer: linear-gradient(180deg, #f8f2fb 0%, #f3ecf6 40%, #f0e8f3 100%);
+  --side-accent: 176, 138, 204;
+  --side-title: #5a4060;
+  --side-btn: #7a5a88;
+  --side-group: #6a5070;
+  --side-muted: #b0a0b8;
+  --side-row: #4a3550;
+  --side-time: #b8a8c0;
+  --side-check: #9a80aa;
+  --side-nav: #7a6a82;
+  --side-nav-dim: #a090aa;
+  --fn-scrim: hsla(268, 28%, 18%, 0.18);
+  --fn-bg: hsla(270, 30%, 96%, 0.94);
+  --fn-border: hsla(270, 30%, 78%, 0.4);
+  --fn-shadow:
+    0 10px 28px hsla(270, 30%, 35%, 0.18),
+    0 0 0 1px hsla(270, 30%, 88%, 0.45) inset;
+  --fn-line: hsla(270, 25%, 80%, 0.3);
+  --fn-title: hsla(268, 30%, 38%, 0.85);
+  --fn-muted: hsla(268, 20%, 50%, 0.65);
+  --fn-label: hsla(268, 22%, 48%, 0.7);
+  --fn-chip-border: hsla(270, 25%, 78%, 0.55);
+  --fn-chip-bg: hsla(270, 30%, 97%, 0.9);
+  --fn-chip-text: hsla(268, 22%, 40%, 0.85);
+  --fn-chip-on-border: hsla(268, 35%, 55%, 0.55);
+  --fn-chip-on-bg: hsla(270, 40%, 92%, 0.98);
+  --fn-chip-on-text: hsla(268, 35%, 32%, 0.95);
+}
+
+.sidebar-brand-mark {
+  color: #9d6ebd;
+}
+
+.side-drawer {
+  background: var(--side-drawer);
+  box-shadow: 4px 0 24px rgba(var(--side-accent), 0.16);
+}
+@media (min-width: 768px) {
+  .side-drawer {
+    box-shadow: none;
+  }
+}
+
+.side-new {
+  border: 1px solid rgba(var(--side-accent), 0.28);
+  background: rgba(var(--side-accent), 0.12);
+  color: var(--side-btn);
+}
+.side-new:hover {
+  background: rgba(var(--side-accent), 0.2);
+}
+
+.side-count {
+  background: rgba(var(--side-accent), 0.12);
+  color: var(--side-muted);
+}
+
+.side-row:hover {
+  background: rgba(var(--side-accent), 0.07);
+}
+.side-row.is-on {
+  background: rgba(var(--side-accent), 0.16);
+}
+
+.side-check-on {
+  background: rgba(var(--side-accent), 0.72);
+}
+.side-check-off {
+  border: 1px solid rgba(var(--side-accent), 0.4);
+}
+.side-check-some {
+  border: 1px solid rgba(var(--side-accent), 0.6);
+  background: rgba(var(--side-accent), 0.15);
+}
+.side-check-bar {
+  background: rgba(var(--side-accent), 0.85);
+}
+
+.side-field {
+  border: 1px solid rgba(var(--side-accent), 0.35);
+  background: var(--surface, #fff);
+  color: var(--side-title);
+}
+.side-field:focus {
+  border-color: rgba(var(--side-accent), 0.7);
+}
+
+.side-nav {
+  color: var(--side-nav);
+}
+.side-nav:hover {
+  background: rgba(var(--side-accent), 0.07);
+  color: var(--side-title);
+}
+.side-nav.is-on {
+  background: rgba(var(--side-accent), 0.16);
+  color: var(--side-title);
+}
+
 /* Ripple skin. Ratios are design pixels on the 691×1536 artboards,
    divided by artboard width (or height, for the splash's vertical
    placement). 691 is not a CSS viewport width. */
@@ -235,4 +339,181 @@
 .wis-chat-page.skin-ripple .msg-actions,
 .wis-chat-page.skin-ripple .msg-actions button {
   color: rgba(110, 128, 144, 0.75);
+}
+
+/* Global palette. Same roles as the wisteria scale, shifted onto
+   #E1E8EE / #698AAB. Filled buttons use a darker step of that blue
+   so white label text stays above 4.5:1 (#4E6E8C on white is 5.34:1,
+   hover #3E5C78 is 6.98:1). #698AAB itself is the accent for icons,
+   links, focus, and checkboxes. */
+html.skin-ripple {
+  --color-lavender-50: #f4f7fa;
+  --color-lavender-100: #e7eef3;
+  --color-lavender-200: #d0dce6;
+  --color-lavender-300: #b7c9d6;
+  --color-lavender-400: #698aab;
+  --color-lavender-500: #7e9bb0;
+  --color-lavender-600: #698aab;
+  --color-lavender-700: #3e5c78;
+  --color-ink-50: #f6f8fa;
+  --color-ink-100: #e6edf2;
+  --color-ink-500: #5c7080;
+  --color-ink-700: #3a4c5c;
+  --color-ink-900: #1a2834;
+
+  --lav-50: #f4f7fa;
+  --lav-100: #e7eef3;
+  --lav-200: #d0dce6;
+  --lav-300: #b7c9d6;
+  --lav-400: #8aa3b6;
+  --lav-500: #7e9bb0;
+  --lav-600: #698aab;
+  --lav-700: #3e5c78;
+  --lav-800: #2c4254;
+  --lav-900: #1a2834;
+  --ink-50: #f6f8fa;
+  --ink-100: #e6edf2;
+  --ink-200: #c5d0da;
+  --ink-400: #7e94a4;
+  --ink-600: #4a6070;
+  --ink-800: #2a3a48;
+  --ink-900: #1a2834;
+
+  --page: #e1e8ee;
+  --bg: #f7fafc;
+  --surface: #f7fafc;
+  --surface-2: #e7eef3;
+  --glass-light: rgba(247, 250, 252, 0.72);
+  --glass-mid: rgba(247, 250, 252, 0.86);
+  --glass-heavy: rgba(247, 250, 252, 0.94);
+  --glass: var(--glass-mid);
+  --line: #d0dce6;
+  --line-soft: rgba(105, 138, 171, 0.28);
+  --text: #2a3a48;
+  --text-2: #4a6070;
+  --text-3: #698aab;
+  --text-mute: #7e94a4;
+  --head: #2c4254;
+  --input-line: #d0dce6;
+  --accent: #698aab;
+  --accent-deep: #4e6e8c;
+  --accent-soft: #b7c9d6;
+  --accent-tint: #e4ebf1;
+  --accent-wash: #f4f7fa;
+  --accent-on: #ffffff;
+  --accent-ring: rgba(105, 138, 171, 0.35);
+  --shadow-card: 0 1px 3px rgba(42, 58, 72, 0.06);
+  --shadow-float: 0 4px 12px rgba(42, 58, 72, 0.1);
+  --shadow-modal: 0 8px 24px rgba(42, 58, 72, 0.14);
+
+  --side-drawer: #e1e8ee;
+  --side-accent: 105, 138, 171;
+  --side-title: #2c4254;
+  --side-btn: #3e5870;
+  --side-group: #4a6072;
+  --side-muted: #7e94a4;
+  --side-row: #2a3a48;
+  --side-time: #7e94a4;
+  --side-check: #698aab;
+  --side-nav: #4e6274;
+  --side-nav-dim: #7e94a4;
+  --fn-scrim: rgba(22, 34, 44, 0.18);
+  --fn-bg: rgba(247, 250, 252, 0.96);
+  --fn-border: rgba(176, 196, 210, 0.75);
+  --fn-shadow:
+    0 10px 28px rgba(42, 58, 72, 0.14),
+    0 0 0 1px rgba(225, 232, 238, 0.9) inset;
+  --fn-line: rgba(176, 196, 210, 0.65);
+  --fn-title: #2c4254;
+  --fn-muted: #6a8090;
+  --fn-label: #5e7486;
+  --fn-chip-border: rgba(176, 196, 210, 0.85);
+  --fn-chip-bg: #f7fafc;
+  --fn-chip-text: #3a4c5c;
+  --fn-chip-on-border: #698aab;
+  --fn-chip-on-bg: #e1e8ee;
+  --fn-chip-on-text: #243644;
+
+  color: #2a3a48;
+  accent-color: #698aab;
+  caret-color: #2a3a48;
+  scrollbar-color: #c5d3de transparent;
+}
+
+html.skin-ripple body {
+  background-color: #e1e8ee;
+  background-image: none;
+  color: #2a3a48;
+}
+
+html.skin-ripple main {
+  background: #e1e8ee;
+}
+
+html.skin-ripple .sidebar-brand-mark {
+  color: #698aab;
+}
+
+html.skin-ripple .topbar {
+  background: rgba(225, 232, 238, 0.94);
+  border-bottom-color: rgba(176, 196, 210, 0.7);
+}
+
+html.skin-ripple .chat-area {
+  background: #e1e8ee;
+}
+
+html.skin-ripple ::-webkit-scrollbar-thumb {
+  background: #c5d3de;
+}
+
+html.skin-ripple .btn-primary,
+html.skin-ripple .send-btn.is-ready,
+html.skin-ripple .wis-mini-btn {
+  background: #4e6e8c;
+  color: #ffffff;
+}
+
+html.skin-ripple .btn-primary:hover,
+html.skin-ripple .send-btn.is-ready:hover {
+  background: #3e5c78;
+}
+
+html.skin-ripple .thinking-modal-window {
+  box-shadow: 0 -10px 40px rgba(42, 58, 72, 0.16);
+}
+
+html.skin-ripple .thinking-modal-grip {
+  background: #698aab;
+  opacity: 0.45;
+}
+
+html.skin-ripple .thinking-head:focus-visible {
+  outline: 2px solid #698aab;
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+html.skin-ripple .clawd-pet {
+  filter:
+    drop-shadow(0 0 0.6px rgba(50, 70, 90, 0.35))
+    drop-shadow(0 6px 10px rgba(40, 58, 72, 0.18));
+}
+
+html.skin-ripple .wis-composer-field {
+  caret-color: #2a3a48;
+  accent-color: #698aab;
+  scrollbar-color: #c5d3de transparent;
+}
+
+html.skin-ripple input:focus,
+html.skin-ripple textarea:focus,
+html.skin-ripple select:focus {
+  border-color: #698aab;
+  outline: none;
+}
+
+html.skin-ripple select option {
+  background: #f7fafc;
+  color: #2a3a48;
 }
