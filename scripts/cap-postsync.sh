@@ -192,6 +192,10 @@ if 'windowLayoutInDisplayCutoutMode' not in src:
 open(p, 'w').write(src)
 PY
 
+# Launcher aliases: MainActivity keeps share and deep-link filters.
+# The desktop entry is exactly one of WisteriaLauncher / RippleLauncher.
+python3 "$(pwd)/scripts/patch-launcher-aliases.py" "$MANIFEST"
+
 # 3. Configure Kotlin support in app/build.gradle.
 APP_GRADLE="$ANDROID_DIR/app/build.gradle"
 if [ -f "$APP_GRADLE" ]; then
@@ -299,6 +303,7 @@ EXPECTED=(
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/InAppBrowserPlugin.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/InAppBrowserActivity.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/FileSaverPlugin.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/LauncherIconPlugin.kt"
 )
 for f in "${EXPECTED[@]}"; do
   if [ ! -f "$f" ]; then
@@ -312,7 +317,8 @@ for marker in 'registerPlugin(StepCounterPlugin' \
               'registerPlugin(BillSnifferPlugin' \
               'registerPlugin(UsageStatsPlugin' \
               'registerPlugin(AccessibilityCapturePlugin' \
-              'registerPlugin(InAppBrowserPlugin'; do
+              'registerPlugin(InAppBrowserPlugin' \
+              'registerPlugin(LauncherIconPlugin'; do
   if ! grep -q "$marker" \
       "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/MainActivity.kt"; then
     echo "[postsync] ERROR: MainActivity.kt doesn't $marker" >&2

@@ -13,6 +13,7 @@ import { bootstrapConversationBackup } from '../lib/conversation-backup';
 import { bootstrapProactiveNudge } from '../lib/proactive-nudge';
 import { bootstrapTravelDaemon } from '../lib/travel';
 import { syncPageBars } from '../lib/page-bars';
+import { syncLauncherSkin } from '../lib/native/launcher-icon';
 
 export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -25,6 +26,12 @@ export default function Layout() {
   useEffect(() => {
     document.documentElement.classList.toggle('skin-ripple', ripple);
   }, [ripple]);
+  // Once settings have loaded, and again only when the saved skin changes.
+  // The native side no-ops if that launcher alias is already the only one.
+  useEffect(() => {
+    if (settings == null) return;
+    void syncLauncherSkin(settings.visualSkin === 'ripple' ? 'ripple' : 'wisteria');
+  }, [settings == null, settings?.visualSkin]);
 
   const main = useRef<HTMLElement>(null);
   useEffect(
