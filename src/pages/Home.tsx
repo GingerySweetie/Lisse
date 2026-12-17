@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 import DataLossRecoverBanner from '../components/DataLossRecoverBanner';
 import GroupChatSetup from '../components/GroupChatSetup';
 import { RippleSplashArt } from '../components/ripple/RippleDecor';
-import { getSettings } from '../db';
 
 const FONTS_URL =
   'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300&family=Noto+Sans+SC:wght@300;400&display=swap';
@@ -457,8 +455,7 @@ export default function HomePage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [open, setOpen] = useState(false);
   const [groupOpen, setGroupOpen] = useState(false);
-  const settings = useLiveQuery(() => getSettings(), [], null);
-  const ripple = settings?.visualSkin === 'ripple';
+  const ripple = useOutletContext<boolean | null>();
 
   useEffect(() => {
     const link = document.createElement('link');
@@ -470,7 +467,9 @@ export default function HomePage() {
     };
   }, []);
 
-  useVines(canvasRef, !ripple);
+  useVines(canvasRef, ripple === false);
+
+  if (ripple === null) return <DataLossRecoverBanner variant="fixed" />;
 
   function handleSpace(sp: SpaceDef) {
     if (sp.id === 'chat') {

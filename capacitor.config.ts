@@ -29,7 +29,7 @@ const config: CapacitorConfig = {
     },
     SplashScreen: {
       launchAutoHide: true,
-      backgroundColor: '#F4ECF6',
+      backgroundColor: '#EDF0F2',
       showSpinner: false,
       splashFullScreen: true,
       splashImmersive: true,
