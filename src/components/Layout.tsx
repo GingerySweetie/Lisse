@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { getSettings } from '../db';
@@ -23,9 +23,12 @@ export default function Layout() {
 
   const settings = useLiveQuery(() => getSettings(), [], null);
   const ripple = settings?.visualSkin === 'ripple';
-  useEffect(() => {
+  const skinReady = settings != null;
+  useLayoutEffect(() => {
+    if (!skinReady) return;
     document.documentElement.classList.toggle('skin-ripple', ripple);
-  }, [ripple]);
+    document.documentElement.classList.remove('skin-pending');
+  }, [skinReady, ripple]);
   // Once settings have loaded, and again only when the saved skin changes.
   // The native side no-ops if that launcher alias is already the only one.
   useEffect(() => {
@@ -114,13 +117,13 @@ export default function Layout() {
       )}
 
       {/* Sidebar — hidden entirely on consult routes */}
-      {!isConsult && (
+      {skinReady && !isConsult && (
         <aside
           className={`side-drawer fixed inset-y-0 left-0 z-40 w-[82%] max-w-[340px] transform transition-transform duration-300 md:relative md:w-72 md:max-w-none md:translate-x-0 ${
             sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          <Sidebar onNavigate={() => setSidebarOpen(false)} />
+          <Sidebar ripple={ripple} onNavigate={() => setSidebarOpen(false)} />
         </aside>
       )}
 
@@ -135,7 +138,7 @@ export default function Layout() {
           />
         )}
         <ErrorBoundary key={location.pathname} label={location.pathname}>
-          <Outlet />
+          <Outlet context={skinReady ? ripple : null} />
         </ErrorBoundary>
       </main>
 

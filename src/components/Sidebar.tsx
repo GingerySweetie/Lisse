@@ -10,7 +10,8 @@ import {
   X,
   Check,
 } from 'lucide-react';
-import { db, getSettings } from '../db';
+import { db } from '../db';
+import rippleWordmark from '../assets/ripple/wordmark.png';
 import rippleBrandIcon from '../assets/ripple/icon-round.png';
 import { createConversation, deleteConversation } from '../lib/chat';
 import { rememberConversationPresence } from '../lib/data-presence';
@@ -21,11 +22,9 @@ import type { Conversation, Persona } from '../types';
 import DataLossRecoverBanner from './DataLossRecoverBanner';
 import WisteriaMark from './WisteriaMark';
 
-export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
+export default function Sidebar({ onNavigate, ripple }: { onNavigate?: () => void; ripple: boolean }) {
   const navigate = useNavigate();
   const { conversationId: activeId } = useParams();
-  const settings = useLiveQuery(() => getSettings(), [], null);
-  const ripple = settings?.visualSkin === 'ripple';
 
   // No default `[]` — undefined means "still loading" / Dexie-blocked so we
   // don't flash an empty list (looks like a wipe after SW update).
@@ -214,15 +213,19 @@ export default function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             ) : (
               <WisteriaMark size={28} tone="inline" className="sidebar-brand-mark" />
             )}
-            <span
-              className="text-[20px] italic tracking-wider text-[var(--side-title)]"
-              style={{
-                fontFamily: 'var(--font-display)',
-                fontWeight: 500,
-              }}
-            >
-              {ripple ? 'Ripple' : 'Wisteria'}
-            </span>
+            {ripple ? (
+              <img src={rippleWordmark} alt="Ripple" className="h-12 w-auto shrink-0" />
+            ) : (
+              <span
+                className="text-[20px] italic tracking-wider text-[var(--side-title)]"
+                style={{
+                  fontFamily: 'var(--font-display)',
+                  fontWeight: 500,
+                }}
+              >
+                Wisteria
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-1">
             {/* Edit mode toggle */}

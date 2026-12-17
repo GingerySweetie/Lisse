@@ -80,6 +80,7 @@ def patch(src: str) -> str:
         raise SystemExit("MainActivity <activity> not found")
     start, end = span
     activity = strip_launcher_filters(src[start:end])
+    activity = activity.replace("@style/AppTheme.NoActionBarLaunch", "@style/SkinNeutralLaunch")
     src = src[:start] + activity + src[end:]
     if "WisteriaLauncher" not in src:
         src = src.replace("</application>", ALIASES + "\n    </application>", 1)
@@ -104,6 +105,7 @@ def self_test() -> None:
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
             android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -129,6 +131,7 @@ def self_test() -> None:
     assert main_at > 0
     activity_close = out.find("</activity>", main_at)
     activity = out[main_at:activity_close]
+    assert "@style/SkinNeutralLaunch" in activity
     assert "LAUNCHER" not in activity
     assert "android.intent.action.SEND" in activity
     print("patch-launcher-aliases self-test ok")
