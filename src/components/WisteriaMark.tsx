@@ -39,12 +39,12 @@ export default function WisteriaMark({
           fill="none"
           strokeLinecap="round"
         />
-        <circle cx="8" cy="10" r="2.5" fill="#9d6ebd" opacity="0.5" />
-        <circle cx="11" cy="12" r="2.5" fill="#9d6ebd" opacity="0.6" />
-        <circle cx="9" cy="14.5" r="2.2" fill="#9d6ebd" opacity="0.7" />
-        <circle cx="12" cy="16" r="2" fill="#9d6ebd" opacity="0.8" />
-        <circle cx="10" cy="18.5" r="1.5" fill="#9d6ebd" opacity="0.85" />
-        <circle cx="11" cy="20.5" r="1" fill="#9d6ebd" opacity="0.9" />
+        <circle cx="8" cy="10" r="2.5" fill="currentColor" opacity="0.5" />
+        <circle cx="11" cy="12" r="2.5" fill="currentColor" opacity="0.6" />
+        <circle cx="9" cy="14.5" r="2.2" fill="currentColor" opacity="0.7" />
+        <circle cx="12" cy="16" r="2" fill="currentColor" opacity="0.8" />
+        <circle cx="10" cy="18.5" r="1.5" fill="currentColor" opacity="0.85" />
+        <circle cx="11" cy="20.5" r="1" fill="currentColor" opacity="0.9" />
         <ellipse
           cx="7"
           cy="5"
