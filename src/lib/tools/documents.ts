@@ -36,9 +36,10 @@ function parseDocumentTool(): Tool {
     def: {
       name: 'parse_document',
       description:
-        '从本对话最近用户消息的附件中提取可读正文（PDF / EPUB / DOCX / 文本）。' +
-        '文本附件通常已直接出现在对话里；对 PDF（尤其非 Anthropic 接口）、Word、EPUB，' +
-        '或需要按偏移翻页阅读长文时调用。可传 attachment_id 或 filename；都省略则取最近一条带附件的用户消息里第一个非图片文件。' +
+        '从本对话最近用户消息的附件中提取已有的文字层（PDF / EPUB / DOCX / 文本）。' +
+        '文本附件通常已直接出现在对话里；对带文字层的 PDF、Word、EPUB，或需要按偏移翻页时调用。' +
+        '扫描版图片 PDF 没有文字层：不要调用本工具把全书认进上下文。用户要看正文时，让他们用书架「加书」，识别只发生在本机。' +
+        '可传 attachment_id 或 filename；都省略则取最近一条带附件的用户消息里第一个非图片文件。' +
         '返回 text 可能被截断——看 truncated / next_start_char，再调一次继续读。',
       parameters: {
         type: 'object',
@@ -197,7 +198,9 @@ async function extractAttachmentText(
   if (mime === 'application/pdf' || name.endsWith('.pdf')) {
     try {
       const { parsePdf } = await import('../pdf');
-      const parsed = await parsePdf(attachmentToFile(a));
+      // Scanned pages stay on the shelf. Reading them here would drop the
+      // whole book into the model context.
+      const parsed = await parsePdf(attachmentToFile(a), { ocr: false });
       return {
         text: parsed.content,
         format: 'pdf',
@@ -205,7 +208,14 @@ async function extractAttachmentText(
         author: parsed.author,
       };
     } catch (e) {
-      return { error: e instanceof Error ? e.message : String(e) };
+      const message = e instanceof Error ? e.message : String(e);
+      if (message.includes('没有可提取的文字')) {
+        return {
+          error:
+            '这个 PDF 没有文字层。扫描版用书架「加书」在本机识别，识别结果留在本地阅读。',
+        };
+      }
+      return { error: message };
     }
   }
 
