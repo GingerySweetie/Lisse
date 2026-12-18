@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, useEffect, useState, type ReactNode } from 'react';
 import {
   BrowserRouter,
   Navigate,
@@ -81,68 +81,66 @@ export default function App() {
     <BrowserRouter>
       <ShareReceiver />
       <BillReceiver />
-      <Suspense fallback={<RouteSpinner />}>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route index element={<Navigate to="/home" replace />} />
-            <Route path="/home" element={<HomePage />} />
-            <Route path="/bedroom" element={<Navigate to="/chat" replace />} />
-            <Route
-              path="/bedroom/:personaId"
-              element={<Navigate to="/chat" replace />}
-            />
-            <Route path="/consult" element={<ConsultPage />} />
-            <Route path="/consult/session" element={<ConsultChatPage />} />
-            <Route path="/consult/collections" element={<ArtifactCollectionsPage />} />
-            <Route path="/billing" element={<BillingPage />} />
-            <Route path="/bill-sources" element={<BillSourcesPage />} />
-            <Route path="/browser" element={<BrowserPage />} />
-            <Route path="/browser/scripts" element={<BrowserScriptsPage />} />
-            <Route path="/body" element={<BodyPage />} />
-            <Route path="/health-report" element={<HealthReportPage />} />
-            <Route path="/music" element={<MusicPage />} />
-            <Route path="/search" element={<SearchPage />} />
-            <Route path="/circle" element={<CirclePage />} />
-            <Route path="/travel" element={<TravelPage />} />
-            <Route path="/workshop" element={<WorkshopPage />} />
-            <Route
-              path="/chat"
-              element={
-                <ErrorBoundary label="聊天 /chat">
-                  <ChatPage />
-                </ErrorBoundary>
-              }
-            />
-            <Route
-              path="/chat/:conversationId"
-              element={
-                <ChatErrorBoundary>
-                  <ChatPage />
-                </ChatErrorBoundary>
-              }
-            />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/clawd" element={<ClawdPage />} />
-            <Route path="/personas" element={<PersonasPage />} />
-            <Route path="/styles" element={<StylesPage />} />
-            <Route path="/mcp" element={<McpPage />} />
-            <Route path="/mcp/callback" element={<McpCallbackPage />} />
-            <Route path="/screen-time" element={<ScreenTimePage />} />
-            <Route path="/books" element={<BooksPage />} />
-            <Route
-              path="/read/:bookId"
-              element={
-                <ErrorBoundary label="读书 /read/:bookId">
-                  <ReadPage />
-                </ErrorBoundary>
-              }
-            />
-            <Route path="/memory" element={<MemoryPage />} />
-            <Route path="/data" element={<ImportExportPage />} />
-            <Route path="*" element={<Navigate to="/home" replace />} />
-          </Route>
-        </Routes>
-      </Suspense>
+      <Routes>
+        <Route element={<Layout />}>
+          <Route index element={<Navigate to="/home" replace />} />
+          <Route path="/home" element={<HomePage />} />
+          <Route path="/bedroom" element={<Navigate to="/chat" replace />} />
+          <Route
+            path="/bedroom/:personaId"
+            element={<Navigate to="/chat" replace />}
+          />
+          <Route path="/consult" element={<ConsultPage />} />
+          <Route path="/consult/session" element={<ConsultChatPage />} />
+          <Route path="/consult/collections" element={<ArtifactCollectionsPage />} />
+          <Route path="/billing" element={<BillingPage />} />
+          <Route path="/bill-sources" element={<BillSourcesPage />} />
+          <Route path="/browser" element={<BrowserPage />} />
+          <Route path="/browser/scripts" element={<BrowserScriptsPage />} />
+          <Route path="/body" element={<BodyPage />} />
+          <Route path="/health-report" element={<HealthReportPage />} />
+          <Route path="/music" element={<MusicPage />} />
+          <Route path="/search" element={<SearchPage />} />
+          <Route path="/circle" element={<CirclePage />} />
+          <Route path="/travel" element={<TravelPage />} />
+          <Route path="/workshop" element={<WorkshopPage />} />
+          <Route
+            path="/chat"
+            element={
+              <ErrorBoundary label="聊天 /chat">
+                <ChatPage />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path="/chat/:conversationId"
+            element={
+              <ChatErrorBoundary>
+                <ChatPage />
+              </ChatErrorBoundary>
+            }
+          />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/clawd" element={<ClawdPage />} />
+          <Route path="/personas" element={<PersonasPage />} />
+          <Route path="/styles" element={<StylesPage />} />
+          <Route path="/mcp" element={<McpPage />} />
+          <Route path="/mcp/callback" element={<McpCallbackPage />} />
+          <Route path="/screen-time" element={<ScreenTimePage />} />
+          <Route path="/books" element={<BooksPage />} />
+          <Route
+            path="/read/:bookId"
+            element={
+              <ErrorBoundary label="读书 /read/:bookId">
+                <ReadPage />
+              </ErrorBoundary>
+            }
+          />
+          <Route path="/memory" element={<MemoryPage />} />
+          <Route path="/data" element={<ImportExportPage />} />
+          <Route path="*" element={<Navigate to="/home" replace />} />
+        </Route>
+      </Routes>
       <DataHealthBanner />
       <UpdateBanner />
       <ExportJobBanner />
@@ -225,26 +223,5 @@ function ChatErrorBoundary({ children }: { children: ReactNode }) {
     >
       {children}
     </ErrorBoundary>
-  );
-}
-
-function RouteSpinner() {
-  return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        color: 'rgba(120,100,155,0.4)',
-        fontSize: 12,
-        letterSpacing: '0.1em',
-        fontFamily: "'Noto Sans SC', sans-serif",
-        pointerEvents: 'none',
-      }}
-    >
-      ·
-    </div>
   );
 }
