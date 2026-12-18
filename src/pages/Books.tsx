@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -16,6 +16,12 @@ import { db } from '../db';
 import { createBook, deleteBook } from '../lib/books';
 import { relativeTime } from '../lib/format';
 import { dictSourceLabel, type ParsedDict } from '../lib/dict/types';
+import {
+  describeOcrResult,
+  isPdfParseAborted,
+  isScanLang,
+  type ScanLang,
+} from '../lib/pdf-scan';
 
 export default function BooksPage() {
   const books = useLiveQuery(
@@ -107,7 +113,7 @@ export default function BooksPage() {
           {books && books.length === 0 && (
             <div className="rounded-2xl border border-dashed border-lavender-300 bg-white/50 p-10 text-center text-sm text-ink-500">
               还没有书喵。<br />
-              点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF · MOBI · PRC · AZW，
+              点上面「加书」上传 / 粘贴 TXT · Markdown · EPUB · PDF（含扫描版）· MOBI · PRC · AZW，
               或导入电子词典（MDX、StarDict，也可以直接选整个文件夹）。带词条的 MOBI 会当词典打开。PRC 会按 eReader 或 PalmDOC 来认。也可以先放一本示例书或示例词典。
             </div>
           )}
@@ -199,16 +205,77 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     { name: string; format: string; stage: string; message: string }[]
   >([]);
   const [parseError, setParseError] = useState<string>('');
+  const [ocrNote, setOcrNote] = useState('');
+  const [ocrLang, setOcrLang] = useState<ScanLang>('chi_sim');
   const [dicts, setDicts] = useState<ParsedDict[]>([]);
   const [importedToc, setImportedToc] = useState<
     import('../types').TocEntry[] | undefined
   >(undefined);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastPdf = useRef<File | null>(null);
+  const importedContent = useRef<string | null>(null);
   const navigate = useNavigate();
 
-  async function handleFiles(files: File[]) {
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  function requestClose() {
+    abortRef.current?.abort();
+    onClose();
+  }
+
+  async function importPdf(file: File, lang: ScanLang) {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    lastPdf.current = file;
+    const shown = file.name;
+    setParsing(true);
     setParseError('');
+    setOcrNote('');
+    setDicts([]);
+    setParseProgress({ name: shown, format: 'PDF', phase: '正在打开', pct: 1 });
+    try {
+      const { parsePdf } = await import('../lib/pdf');
+      const parsed = await parsePdf(file, {
+        lang,
+        signal: ctrl.signal,
+        onProgress: (progress) => {
+          if (ctrl.signal.aborted) return;
+          setParseProgress({
+            name: shown,
+            format: 'PDF',
+            phase: progress.phase,
+            pct: progress.pct,
+          });
+        },
+      });
+      if (ctrl.signal.aborted) return;
+      setContent(parsed.content);
+      importedContent.current = parsed.content;
+      setFormat(parsed.format);
+      setImportedToc(undefined);
+      if (!title) setTitle(parsed.title);
+      if (!author && parsed.author) setAuthor(parsed.author);
+      setOcrNote(describeOcrResult(parsed));
+    } catch (e) {
+      if (ctrl.signal.aborted || isPdfParseAborted(e)) return;
+      setParseError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (abortRef.current === ctrl) {
+        setParsing(false);
+        setParseProgress(null);
+      }
+    }
+  }
+
+  async function handleFiles(files: File[]) {
+    abortRef.current?.abort();
+    setParseError('');
+    setOcrNote('');
     setImportFacts([]);
+    lastPdf.current = null;
+    importedContent.current = null;
     if (files.length === 0) return;
     const palm: File[] = [];
     const rest: File[] = [];
@@ -334,22 +401,8 @@ function BookEditor({ onClose }: { onClose: () => void }) {
       }
       return;
     }
-    // PDF: extract text via pdfjs-dist.
-    if (name.endsWith('.pdf')) {
-      setParsing(true);
-      try {
-        const { parsePdf } = await import('../lib/pdf');
-        const parsed = await parsePdf(file);
-        setContent(parsed.content);
-        setFormat(parsed.format);
-        setImportedToc(undefined);
-        if (!title) setTitle(parsed.title);
-        if (!author && parsed.author) setAuthor(parsed.author);
-      } catch (e) {
-        setParseError(e instanceof Error ? e.message : String(e));
-      } finally {
-        setParsing(false);
-      }
+    if (name.endsWith('.pdf') || file.type === 'application/pdf') {
+      await importPdf(file, ocrLang);
       return;
     }
     const text = await file.text();
@@ -409,7 +462,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/30 backdrop-blur-sm md:items-center"
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
         className="flex max-h-[90vh] w-full max-w-xl flex-col rounded-t-2xl bg-white shadow-xl md:rounded-2xl"
@@ -419,7 +472,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
           <h3 className="text-lg font-semibold text-ink-900">加书</h3>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="rounded-full p-1.5 text-ink-500 transition hover:bg-lavender-50"
             aria-label="关闭"
           >
@@ -449,7 +502,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
             </label>
             <div className="flex flex-col gap-1">
               <span className="text-xs font-medium text-ink-500">
-                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF · MOBI · PRC · AZW · 电子词典）
+                内容（粘贴 / 上传 TXT · Markdown · EPUB · PDF（含扫描版）· MOBI · PRC · AZW · 电子词典）
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-lavender-200 bg-lavender-50 px-3 py-1.5 text-xs text-ink-700 transition hover:bg-lavender-100">
@@ -506,10 +559,40 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                     已加载 {fmtThousands(content.length)} 字 · {format}
                   </span>
                 )}
+                {ocrNote && (
+                  <span className="text-xs text-ink-500">{ocrNote}</span>
+                )}
                 {parseError && (
                   <span className="whitespace-pre-wrap text-xs text-rose-500">{parseError}</span>
                 )}
               </div>
+              <label className="flex flex-wrap items-center gap-2 text-xs text-ink-500">
+                <span>扫描版语言</span>
+                <select
+                  value={ocrLang}
+                  disabled={parsing}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (!isScanLang(next)) return;
+                    setOcrLang(next);
+                    const pending = lastPdf.current;
+                    if (!pending) return;
+                    if (
+                      importedContent.current != null &&
+                      content !== importedContent.current
+                    ) {
+                      return;
+                    }
+                    void importPdf(pending, next);
+                  }}
+                  className="rounded-lg border border-lavender-200 bg-white px-2 py-1 text-xs text-ink-700 disabled:opacity-50"
+                >
+                  <option value="chi_sim">简体中文</option>
+                  <option value="chi_tra">繁体中文</option>
+                  <option value="eng">英文</option>
+                </select>
+                <span>没有文字层的页会按这个语言在本机识别</span>
+              </label>
               {parsing && parseProgress && (
                 <div className="mt-1">
                   {parseProgress.name && (
@@ -570,7 +653,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
         <div className="flex justify-end gap-2 border-t border-lavender-100 px-5 py-3">
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="rounded-lg border border-lavender-200 px-4 py-2 text-sm text-ink-700 transition hover:bg-lavender-50"
           >
             取消
@@ -578,7 +661,8 @@ function BookEditor({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             onClick={handleSave}
-            className="rounded-lg bg-lavender-200 px-4 py-2 text-sm font-medium text-ink-900 transition hover:bg-lavender-300"
+            disabled={parsing}
+            className="rounded-lg bg-lavender-200 px-4 py-2 text-sm font-medium text-ink-900 transition hover:bg-lavender-300 disabled:opacity-50"
           >
             加入书架
           </button>

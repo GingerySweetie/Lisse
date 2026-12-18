@@ -1,71 +1,170 @@
 /**
- * PDF → plain text parser using pdfjs-dist (lazy-loaded so the ~1 MB
- * worker bundle only loads when a PDF is actually imported).
+ * PDF → plain text.
  *
- * Returns title (from PDF metadata or filename) and the full extracted
- * text as a single string, suitable for feeding into createBook().
+ * Text-layer pages are read with pdfjs-dist. Pages with no real text
+ * (scanned images, or a page number stamped on an image) are rendered
+ * and recognized locally. The recognizer is loaded only when a page
+ * actually needs it.
  */
+
+import {
+  PDF_NO_TEXT,
+  PDF_OCR_EMPTY,
+  assemblePdfText,
+  isPdfParseAborted,
+  mergeOcrPages,
+  pageNeedsOcr,
+  throwIfAborted,
+  type ScanLang,
+} from './pdf-scan';
 
 export interface ParsedPdf {
   title: string;
   author?: string;
   content: string;
   format: 'txt';
+  /** Pages whose text came from image recognition. */
+  ocrPageCount: number;
+  /** Mean recognizer confidence of those pages, 0–100. */
+  ocrConfidence?: number;
+  warnings?: string[];
 }
 
-export async function parsePdf(file: File): Promise<ParsedPdf> {
-  // pdfjs-dist is ESM and ships its own worker. We point the worker at
-  // the CDN-hosted copy so we don't bloat the main bundle with a second
-  // copy of the worker script. (The local copy in node_modules is also
-  // fine if you prefer a fully offline build — just swap the URL.)
-  const pdfjsLib = await import('pdfjs-dist');
+export interface PdfParseProgress {
+  phase: string;
+  pct: number;
+}
 
-  // Use the bundled worker entry-point shipped with pdfjs-dist v4+.
+export interface ParsePdfOptions {
+  onProgress?: (progress: PdfParseProgress) => void;
+  signal?: AbortSignal;
+  /**
+   * Image-only pages are recognized when this is omitted.
+   * Pass false to keep the text-layer-only behavior.
+   */
+  ocr?: boolean;
+  /** Used only for image pages. Defaults to simplified Chinese. */
+  lang?: ScanLang;
+}
+
+export async function parsePdf(file: File, options: ParsePdfOptions = {}): Promise<ParsedPdf> {
+  const report = (phase: string, pct: number) => {
+    options.onProgress?.({ phase, pct: Math.max(0, Math.min(100, Math.round(pct))) });
+  };
+  throwIfAborted(options.signal);
+  report('正在打开 PDF', 2);
+
+  const pdfjsLib = await import('pdfjs-dist');
   pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
     'pdfjs-dist/build/pdf.worker.mjs',
     import.meta.url,
   ).href;
 
   const arrayBuffer = await file.arrayBuffer();
+  throwIfAborted(options.signal);
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-  const pdf = await loadingTask.promise;
-
-  // Extract metadata for title / author.
-  let title = file.name.replace(/\.pdf$/i, '');
-  let author: string | undefined;
   try {
-    const meta = await pdf.getMetadata();
-    const info = meta.info as Record<string, unknown>;
-    if (typeof info.Title === 'string' && info.Title.trim()) {
-      title = info.Title.trim();
+    const pdf = await loadingTask.promise;
+    let title = file.name.replace(/\.pdf$/i, '');
+    let author: string | undefined;
+    try {
+      const meta = await pdf.getMetadata();
+      const info = meta.info as Record<string, unknown>;
+      if (typeof info.Title === 'string' && info.Title.trim()) {
+        title = info.Title.trim();
+      }
+      if (typeof info.Author === 'string' && info.Author.trim()) {
+        author = info.Author.trim();
+      }
+    } catch {
+      // Metadata is optional.
     }
-    if (typeof info.Author === 'string' && info.Author.trim()) {
-      author = info.Author.trim();
+
+    const embedded: string[] = [];
+    const ocrPages: number[] = [];
+    const total = pdf.numPages;
+    for (let i = 1; i <= total; i++) {
+      throwIfAborted(options.signal);
+      report('正在提取文字', 8 + (i / Math.max(total, 1)) * 22);
+      let pageText = '';
+      try {
+        const page = await pdf.getPage(i);
+        try {
+          const tc = await page.getTextContent();
+          pageText = tc.items
+            .map((item) => ('str' in item ? item.str : ''))
+            .join(' ')
+            .replace(/[ \t]{2,}/g, ' ')
+            .trim();
+        } finally {
+          page.cleanup();
+        }
+      } catch (err) {
+        if (isPdfParseAborted(err)) throw err;
+        pageText = '';
+      }
+      embedded.push(pageText);
+      if (pageNeedsOcr(pageText)) ocrPages.push(i);
     }
-  } catch {
-    // Metadata is optional — continue without it.
+
+    if (ocrPages.length === 0) {
+      return {
+        title,
+        author,
+        content: assemblePdfText(embedded),
+        format: 'txt',
+        ocrPageCount: 0,
+      };
+    }
+
+    if (options.ocr === false || !browserCanOcr()) {
+      const content = assemblePdfText(embedded);
+      if (!content.trim()) throw new Error(PDF_NO_TEXT);
+      return {
+        title,
+        author,
+        content,
+        format: 'txt',
+        ocrPageCount: 0,
+        warnings: ['有的页是扫描图，当前环境没法识别。'],
+      };
+    }
+
+    report('正在准备识别扫描页', 32);
+    const { ocrPdfPages } = await import('./pdf-ocr');
+    const recognized = await ocrPdfPages(pdf, ocrPages, {
+      lang: options.lang ?? 'chi_sim',
+      signal: options.signal,
+      onProgress: (progress) => options.onProgress?.(progress),
+    });
+    const content = assemblePdfText(mergeOcrPages(embedded, recognized.texts));
+    if (!content.trim()) {
+      const extra = recognized.warnings.length ? `（${recognized.warnings.join('')}）` : '';
+      throw new Error(`${PDF_OCR_EMPTY}${extra}`);
+    }
+    report('识别完成', 100);
+    return {
+      title,
+      author,
+      content,
+      format: 'txt',
+      ocrPageCount: recognized.texts.size,
+      ocrConfidence: recognized.confidence,
+      warnings: recognized.warnings.length ? recognized.warnings : undefined,
+    };
+  } finally {
+    try {
+      await loadingTask.destroy();
+    } catch {
+      // Already closed.
+    }
   }
+}
 
-  // Extract text from every page in order.
-  const pageTexts: string[] = [];
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const tc = await page.getTextContent();
-    // Join items with space; add a paragraph break between pages.
-    const pageText = tc.items
-      .map((item) => ('str' in item ? item.str : ''))
-      .join(' ')
-      .trim();
-    if (pageText) pageTexts.push(pageText);
-  }
-
-  const content = pageTexts.join('\n\n');
-
-  if (!content.trim()) {
-    throw new Error(
-      '这个 PDF 里没有可提取的文字（可能是扫描版图片 PDF，暂不支持喵）。',
-    );
-  }
-
-  return { title, author, content, format: 'txt' };
+function browserCanOcr(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    typeof Worker !== 'undefined' &&
+    typeof HTMLCanvasElement !== 'undefined'
+  );
 }

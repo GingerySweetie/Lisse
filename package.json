@@ -37,7 +37,8 @@
     "test:cycle": "node --experimental-strip-types --test scripts/test-cycle.mjs",
     "test:billing-shimmer": "node --experimental-strip-types --test scripts/test-billing-shimmer.mjs",
     "test:dictionary": "node --experimental-strip-types --test scripts/test-dictionary.mjs",
-    "test:mobi": "node --experimental-strip-types --test scripts/test-mobi.mjs"
+    "test:mobi": "node --experimental-strip-types --test scripts/test-mobi.mjs",
+    "test:pdf-scan": "node --experimental-strip-types --test scripts/test-pdf-scan.mjs"
   },
   "dependencies": {
     "@capacitor/app": "8.1.0",
@@ -62,6 +63,7 @@
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "tailwindcss": "^4.2.4",
+    "tesseract.js": "7.0.0",
     "workbox-window": "^7.4.1",
     "zustand": "^5.0.13"
   },

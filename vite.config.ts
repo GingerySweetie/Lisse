@@ -55,6 +55,24 @@ export default defineConfig({
               cacheableResponse: { statuses: [0, 200] },
             },
           },
+          {
+            // First scanned-PDF import downloads the recognizer runtime
+            // and language data. Keep them so the next import works offline.
+            urlPattern: ({ url }) =>
+              url.hostname === 'cdn.jsdelivr.net' &&
+              /\/(?:tesseract\.js@|tesseract\.js-core@|@tesseract\.js-data\/)/.test(
+                url.pathname,
+              ),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'tesseract-ocr',
+              expiration: {
+                maxEntries: 24,
+                maxAgeSeconds: 365 * 24 * 60 * 60,
+              },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
         ],
       },
     }),
