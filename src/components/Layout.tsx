@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { getSettings } from '../db';
@@ -138,7 +138,9 @@ export default function Layout() {
           />
         )}
         <ErrorBoundary key={location.pathname} label={location.pathname}>
-          <Outlet context={skinReady ? ripple : null} />
+          <Suspense fallback={<div role="status" aria-label="加载页面" className="m-auto opacity-40">·</div>}>
+            <Outlet context={skinReady ? ripple : null} />
+          </Suspense>
         </ErrorBoundary>
       </main>
 

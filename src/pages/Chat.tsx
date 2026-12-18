@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
 import { db, getSettings, saveSettings } from '../db';
@@ -75,14 +75,25 @@ const CHAT_RENDER_CHUNK = 40;
 
 export default function ChatPage() {
   const { conversationId } = useParams();
+  const globalRipple = useOutletContext<boolean | null>();
+  // undefined means the per-conversation override is still loading.
+  // null is a resolved missing conversation (or a new chat).
+  const conversation = useLiveQuery(async () => (
+    conversationId ? (await db.conversations.get(conversationId)) ?? null : null
+  ), [conversationId]);
+
+  if (globalRipple === null || (conversationId && conversation === undefined)) return null;
+  return <ChatContent conversation={conversation ?? undefined} globalRipple={globalRipple} />;
+}
+
+function ChatContent({ conversation, globalRipple }: {
+  conversation: Conversation | undefined;
+  globalRipple: boolean;
+}) {
+  const { conversationId } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const jumpId = searchParams.get('at');
-
-  const conversation = useLiveQuery(
-    () => (conversationId ? db.conversations.get(conversationId) : undefined),
-    [conversationId],
-  );
 
   // No default `[]` — that made "still loading" look identical to "empty DB"
   // and briefly painted a blank chat (panic → destructive recover/replace).
@@ -774,7 +785,7 @@ export default function ChatPage() {
   const explicitDark = !!skinId && skinId !== 'ripple';
   const ripple =
     !explicitDark &&
-    (settings?.visualSkin === 'ripple' || skinId === 'ripple');
+    (globalRipple || skinId === 'ripple');
   const skin = explicitDark && skinId ? getBedroomTheme(skinId) : null;
   const decorVariant = decorVariantForTheme(
     explicitDark && skinId ? skinId : undefined,
