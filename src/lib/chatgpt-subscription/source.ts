@@ -36,3 +36,37 @@ export function shouldSendViaSubscription(opts: {
 export function chatSourceLabel(source: ConversationChatSource): string {
   return source === CHATGPT_SUBSCRIPTION_SOURCE ? 'ChatGPT 订阅' : '原有 API';
 }
+
+export interface FrozenTurnRoute {
+  viaSubscription: boolean;
+  endpointId: string;
+  model: string;
+}
+
+/**
+ * Capture source / model / endpoint once at the start of a turn.
+ * Later UI switches must not change the in-flight request or message tags.
+ */
+export function freezeTurnRoute(opts: {
+  conversation: Pick<Conversation, 'chatSource' | 'chatgptModel'> | null | undefined;
+  endpoint: { id: string };
+  model: string;
+  economy?: boolean;
+}): FrozenTurnRoute {
+  const viaSubscription = shouldSendViaSubscription({
+    conversation: opts.conversation,
+    economy: opts.economy,
+  });
+  if (viaSubscription) {
+    return {
+      viaSubscription: true,
+      endpointId: CHATGPT_SUBSCRIPTION_SOURCE,
+      model: opts.conversation?.chatgptModel || opts.model,
+    };
+  }
+  return {
+    viaSubscription: false,
+    endpointId: opts.endpoint.id,
+    model: opts.model,
+  };
+}

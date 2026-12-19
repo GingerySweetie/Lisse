@@ -13,9 +13,9 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONObject
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Native Sign in with ChatGPT + ChatGPT plan usage.
@@ -32,9 +32,8 @@ class ChatGptAuthPlugin : Plugin() {
     private val loginBusy = AtomicBoolean(false)
     private val loginCancel = AtomicBoolean(false)
     private val loopback = ChatGptLoopbackServer()
-    private val streamCancel = AtomicBoolean(false)
     private val refreshLock = Any()
-    private val activeStreamId = AtomicReference<String?>(null)
+    private val streams = ConcurrentHashMap<String, ChatGptResponsesClient.StreamSession>()
 
     @PluginMethod
     fun getStatus(call: PluginCall) {
@@ -194,20 +193,20 @@ class ChatGptAuthPlugin : Plugin() {
             call.reject("streamId / body 不能空")
             return
         }
-        streamCancel.set(false)
-        activeStreamId.set(streamId)
+        val session = ChatGptResponsesClient.StreamSession()
+        streams[streamId] = session
         call.setKeepAlive(true)
         io.execute {
             var completed = false
             try {
                 val token = requireAccessToken()
                 val body = JSONObject(bodyObj.toString())
-                responses.streamResponses(token, body, streamCancel) { event ->
+                responses.streamResponses(token, body, session) { event ->
                     val type = event.optString("type")
                     if (type == "response.completed") completed = true
                     emitStream(streamId, "event", event)
                 }
-                if (streamCancel.get()) {
+                if (session.cancelled.get()) {
                     emitStream(streamId, "cancelled", JSONObject())
                 } else if (!completed) {
                     emitStream(
@@ -219,7 +218,7 @@ class ChatGptAuthPlugin : Plugin() {
                     emitStream(streamId, "done", JSONObject())
                 }
             } catch (e: Exception) {
-                if (streamCancel.get() || e is InterruptedException) {
+                if (session.cancelled.get() || e is InterruptedException) {
                     emitStream(streamId, "cancelled", JSONObject())
                 } else {
                     emitStream(
@@ -229,7 +228,7 @@ class ChatGptAuthPlugin : Plugin() {
                     )
                 }
             } finally {
-                activeStreamId.compareAndSet(streamId, null)
+                streams.remove(streamId, session)
                 main.post { call.resolve() }
             }
         }
@@ -237,7 +236,12 @@ class ChatGptAuthPlugin : Plugin() {
 
     @PluginMethod
     fun cancelResponseStream(call: PluginCall) {
-        streamCancel.set(true)
+        val streamId = call.getString("streamId")
+        if (streamId.isNullOrBlank()) {
+            call.reject("streamId 不能空")
+            return
+        }
+        streams[streamId]?.cancel()
         call.resolve()
     }
 

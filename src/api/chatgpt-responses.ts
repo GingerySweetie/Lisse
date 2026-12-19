@@ -1,7 +1,7 @@
 import ChatGptAuth, { isChatGptAuthAvailable } from '../lib/native/chatgpt-auth';
 import {
   buildChatGptResponsesBody,
-  mapResponsesStreamEvent,
+  createResponsesEventMapper,
 } from '../lib/chatgpt-subscription/request';
 import type { ChatRequest, ChatStreamEvent } from './types';
 
@@ -12,36 +12,61 @@ let streamSeq = 0;
  * OAuth access token never enters JS, logs, or IndexedDB.
  */
 export async function* streamChatGptResponses(
-  req: Pick<ChatRequest, 'model' | 'messages' | 'signal'>,
+  req: Pick<ChatRequest, 'model' | 'messages' | 'signal' | 'tools'>,
 ): AsyncGenerator<ChatStreamEvent, void, void> {
   if (!isChatGptAuthAvailable()) {
     yield { type: 'error', errorMessage: 'ChatGPT 订阅仅能在紫藤 Android APK 中使用' };
     return;
   }
 
-  const body = buildChatGptResponsesBody(req.model, req.messages);
+  const body = buildChatGptResponsesBody(req.model, req.messages, req.tools ?? []);
   const streamId = `cgpt-${Date.now()}-${++streamSeq}`;
+  const mapEvent = createResponsesEventMapper();
   const queue: ChatStreamEvent[] = [];
   let notify: (() => void) | null = null;
   let finished = false;
   let sawCompleted = false;
+  let sawToolCall = false;
 
   const wake = () => {
     notify?.();
     notify = null;
   };
 
+  const finishCancelled = () => {
+    if (finished) return;
+    queue.push({ type: 'error', errorMessage: '已停止' });
+    finished = true;
+    wake();
+  };
+
   const handle = await ChatGptAuth.addListener('chatgptStream', (evt) => {
     if (evt.streamId !== streamId) return;
     if (evt.kind === 'event') {
-      const mapped = mapResponsesStreamEvent(evt.payload ?? {});
+      const mapped = mapEvent(evt.payload ?? {});
       if (mapped.delta) queue.push({ type: 'delta', delta: mapped.delta });
       if (mapped.thinkingDelta) {
         queue.push({ type: 'thinking_delta', thinkingDelta: mapped.thinkingDelta });
       }
+      if (mapped.toolCallStart) {
+        sawToolCall = true;
+        queue.push({ type: 'tool_call_start', toolCallStart: mapped.toolCallStart });
+      }
+      if (mapped.toolCallArgsDelta) {
+        queue.push({
+          type: 'tool_call_args_delta',
+          toolCallArgsDelta: mapped.toolCallArgsDelta,
+        });
+      }
+      if (mapped.toolCallEnd) {
+        queue.push({ type: 'tool_call_end', toolCallEnd: mapped.toolCallEnd });
+      }
       if (mapped.completed) {
         sawCompleted = true;
-        queue.push({ type: 'done', stopReason: 'end' });
+        queue.push({
+          type: 'done',
+          stopReason: sawToolCall ? 'tool_use' : 'end',
+        });
       }
       if (mapped.failed || mapped.incomplete) {
         queue.push({
@@ -68,7 +93,8 @@ export async function* streamChatGptResponses(
   });
 
   const onAbort = () => {
-    void ChatGptAuth.cancelResponseStream();
+    void ChatGptAuth.cancelResponseStream({ streamId });
+    finishCancelled();
   };
   req.signal?.addEventListener('abort', onAbort);
 
@@ -87,8 +113,7 @@ export async function* streamChatGptResponses(
   try {
     while (!finished || queue.length > 0) {
       if (req.signal?.aborted) {
-        yield { type: 'error', errorMessage: '已停止' };
-        return;
+        finishCancelled();
       }
       if (queue.length === 0) {
         await new Promise<void>((resolve) => {
@@ -103,6 +128,9 @@ export async function* streamChatGptResponses(
   } finally {
     req.signal?.removeEventListener('abort', onAbort);
     await handle.remove();
+    if (req.signal?.aborted) {
+      void ChatGptAuth.cancelResponseStream({ streamId });
+    }
     await run;
   }
 }

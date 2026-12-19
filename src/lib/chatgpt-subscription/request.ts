@@ -1,4 +1,9 @@
-import type { ChatTurn } from '../../api/types';
+import type { ChatTurn, ToolDef } from '../../api/types';
+import {
+  decodeSubscriptionAttachmentText,
+  isSubscriptionAttachmentSupported,
+  toSubscriptionFilePart,
+} from './attachments.ts';
 
 const UNSUPPORTED_FIELDS = [
   'background',
@@ -35,6 +40,7 @@ export interface ChatGptResponsesBody {
 export function buildChatGptResponsesBody(
   model: string,
   turns: ChatTurn[],
+  tools: ToolDef[] = [],
 ): ChatGptResponsesBody {
   const instructions = turns
     .filter((t) => t.role === 'system')
@@ -43,6 +49,25 @@ export function buildChatGptResponsesBody(
     .join('\n\n');
 
   const input: Array<Record<string, unknown>> = [];
+  if (tools.length > 0) {
+    input.push({
+      type: 'additional_tools',
+      role: 'developer',
+      tools: [
+        {
+          type: 'namespace',
+          name: 'memory',
+          description: 'Persona memory tools for this conversation.',
+          tools: tools.map((tool) => ({
+            type: 'function',
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+          })),
+        },
+      ],
+    });
+  }
   for (const turn of turns) {
     if (turn.role === 'system') continue;
     if (turn.role === 'tool') {
@@ -103,12 +128,22 @@ function buildInputContent(turn: ChatTurn): string | Array<Record<string, unknow
         type: 'input_image',
         image_url: `data:${att.mimeType};base64,${att.data}`,
       });
-    } else if (att.filename) {
+      continue;
+    }
+    if (!isSubscriptionAttachmentSupported(att)) {
+      throw new Error(
+        `ChatGPT 订阅暂不支持附件 ${att.filename || att.mimeType || '未命名文件'}`,
+      );
+    }
+    const text = decodeSubscriptionAttachmentText(att);
+    if (text !== null) {
       parts.push({
         type: 'input_text',
-        text: `[附件 ${att.filename}]`,
+        text: `[附件: ${att.filename ?? 'file'}]\n\`\`\`\n${text}\n\`\`\``,
       });
+      continue;
     }
+    parts.push(toSubscriptionFilePart(att));
   }
   return parts.length > 0 ? parts : turn.content;
 }
@@ -116,6 +151,9 @@ function buildInputContent(turn: ChatTurn): string | Array<Record<string, unknow
 export function assertOfficialBody(body: Record<string, unknown>): void {
   if (body.store !== false) throw new Error('订阅请求必须 store:false');
   if (body.stream !== true) throw new Error('订阅请求必须 stream:true');
+  if ('tools' in body) {
+    throw new Error('订阅请求不能把 tools 放在顶层，必须走 additional_tools');
+  }
   for (const field of UNSUPPORTED_FIELDS) {
     if (field in body) {
       throw new Error(`订阅请求不能包含不受支持的字段 ${field}`);
@@ -123,33 +161,78 @@ export function assertOfficialBody(body: Record<string, unknown>): void {
   }
 }
 
-export function mapResponsesStreamEvent(event: Record<string, unknown>): {
+export interface MappedResponsesEvent {
   delta?: string;
   thinkingDelta?: string;
   errorMessage?: string;
   completed?: boolean;
   failed?: boolean;
   incomplete?: boolean;
-} {
-  const type = typeof event.type === 'string' ? event.type : '';
-  if (type === 'response.output_text.delta' && typeof event.delta === 'string') {
-    return { delta: event.delta };
-  }
-  if (
-    (type === 'response.reasoning_text.delta' ||
-      type === 'response.reasoning_summary_text.delta') &&
-    typeof event.delta === 'string'
-  ) {
-    return { thinkingDelta: event.delta };
-  }
-  if (type === 'response.completed') return { completed: true };
-  if (type === 'response.incomplete') {
-    return { incomplete: true, errorMessage: '订阅回复未完成（response.incomplete）' };
-  }
-  if (type === 'response.failed' || type === 'error') {
-    return { failed: true, errorMessage: formatResponsesFailure(event) };
-  }
-  return {};
+  toolCallStart?: { id: string; name: string };
+  toolCallArgsDelta?: { id: string; chunk: string };
+  toolCallEnd?: { id: string };
+}
+
+export function createResponsesEventMapper() {
+  const itemToCall = new Map<string, string>();
+  return function mapResponsesStreamEvent(
+    event: Record<string, unknown>,
+  ): MappedResponsesEvent {
+    const type = typeof event.type === 'string' ? event.type : '';
+    if (type === 'response.output_text.delta' && typeof event.delta === 'string') {
+      return { delta: event.delta };
+    }
+    if (
+      (type === 'response.reasoning_text.delta' ||
+        type === 'response.reasoning_summary_text.delta') &&
+      typeof event.delta === 'string'
+    ) {
+      return { thinkingDelta: event.delta };
+    }
+    if (type === 'response.output_item.added') {
+      const item = event.item as Record<string, unknown> | undefined;
+      if (item?.type === 'function_call') {
+        const callId =
+          (typeof item.call_id === 'string' && item.call_id) ||
+          (typeof item.id === 'string' && item.id) ||
+          '';
+        const itemId = typeof item.id === 'string' ? item.id : callId;
+        if (itemId && callId) itemToCall.set(itemId, callId);
+        return {
+          toolCallStart: {
+            id: callId,
+            name: typeof item.name === 'string' ? item.name : '',
+          },
+        };
+      }
+    }
+    if (type === 'response.function_call_arguments.delta') {
+      const itemId = typeof event.item_id === 'string' ? event.item_id : '';
+      const callId = itemToCall.get(itemId) || itemId;
+      if (typeof event.delta === 'string' && callId) {
+        return { toolCallArgsDelta: { id: callId, chunk: event.delta } };
+      }
+    }
+    if (type === 'response.function_call_arguments.done') {
+      const itemId = typeof event.item_id === 'string' ? event.item_id : '';
+      const callId = itemToCall.get(itemId) || itemId;
+      if (callId) return { toolCallEnd: { id: callId } };
+    }
+    if (type === 'response.completed') return { completed: true };
+    if (type === 'response.incomplete') {
+      return { incomplete: true, errorMessage: '订阅回复未完成（response.incomplete）' };
+    }
+    if (type === 'response.failed' || type === 'error') {
+      return { failed: true, errorMessage: formatResponsesFailure(event) };
+    }
+    return {};
+  };
+}
+
+export function mapResponsesStreamEvent(
+  event: Record<string, unknown>,
+): MappedResponsesEvent {
+  return createResponsesEventMapper()(event);
 }
 
 export function formatResponsesFailure(event: Record<string, unknown>): string {

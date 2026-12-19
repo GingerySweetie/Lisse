@@ -33,7 +33,7 @@ export interface ChatGptAuthPlugin {
     streamId: string;
     body: Record<string, unknown>;
   }): Promise<void>;
-  cancelResponseStream(): Promise<void>;
+  cancelResponseStream(opts: { streamId: string }): Promise<void>;
   probeLoopback(): Promise<{
     ok: boolean;
     port: number;

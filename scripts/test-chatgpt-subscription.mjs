@@ -7,15 +7,22 @@ import test from 'node:test';
 import {
   conversationChatSource,
   conversationUsesSubscription,
+  freezeTurnRoute,
   shouldSendViaSubscription,
 } from '../src/lib/chatgpt-subscription/source.ts';
 import {
   assertOfficialBody,
   buildChatGptResponsesBody,
+  createResponsesEventMapper,
   formatSubscriptionErrorCode,
   mapResponsesStreamEvent,
   shouldAutoRetrySubscriptionFailure,
 } from '../src/lib/chatgpt-subscription/request.ts';
+import {
+  isSubscriptionAttachmentSupported,
+  subscriptionAttachmentError,
+} from '../src/lib/chatgpt-subscription/attachments.ts';
+import { subscriptionMemoryTools } from '../src/lib/chatgpt-subscription/memory-tools.ts';
 import { readFileSync } from 'node:fs';
 
 test('existing and new conversations default to the original API', () => {
@@ -150,4 +157,203 @@ test('backup sources never mention ChatGPT OAuth tokens', () => {
   assert.doesNotMatch(backup, /access_token/);
   assert.doesNotMatch(backup, /refresh_token/);
   assert.doesNotMatch(backup, /wisteria_chatgpt_oauth/);
+});
+
+test('freezeTurnRoute keeps the send-time source even if conversation later switches', () => {
+  const conversation = {
+    chatSource: 'chatgpt-subscription',
+    chatgptModel: 'gpt-6.1-sol',
+  };
+  const frozen = freezeTurnRoute({
+    conversation,
+    endpoint: { id: 'ep-api' },
+    model: 'gpt-4.1',
+  });
+  conversation.chatSource = 'api';
+  conversation.chatgptModel = 'other-model';
+  assert.deepEqual(frozen, {
+    viaSubscription: true,
+    endpointId: 'chatgpt-subscription',
+    model: 'gpt-6.1-sol',
+  });
+});
+
+test('economy freeze stays on the original API even if the conversation is on subscription', () => {
+  const frozen = freezeTurnRoute({
+    conversation: {
+      chatSource: 'chatgpt-subscription',
+      chatgptModel: 'gpt-6.1-sol',
+    },
+    endpoint: { id: 'ep-api' },
+    model: 'gpt-4.1',
+    economy: true,
+  });
+  assert.deepEqual(frozen, {
+    viaSubscription: false,
+    endpointId: 'ep-api',
+    model: 'gpt-4.1',
+  });
+});
+
+test('streamAssistant uses the frozen route instead of re-reading conversation.chatSource', () => {
+  const src = readFileSync(new URL('../src/lib/chat.ts', import.meta.url), 'utf8');
+  assert.match(src, /viaSubscription: frozenViaSubscription/);
+  assert.match(src, /freezeTurnRoute/);
+  assert.doesNotMatch(
+    src,
+    /const conversationRow = convId \? await db\.conversations\.get\(convId\)/,
+  );
+  assert.match(src, /editUserMessage[\s\S]*freezeTurnRoute/);
+  assert.match(src, /regenerateAssistant[\s\S]*freezeTurnRoute/);
+});
+
+test('text attachments send decoded content and PDFs send file_data', () => {
+  const text = Buffer.from('hello rhema', 'utf8').toString('base64');
+  const pdf = Buffer.from('%PDF-fake', 'utf8').toString('base64');
+  const body = buildChatGptResponsesBody('gpt-6.1-sol', [
+    {
+      role: 'user',
+      content: '看看附件',
+      attachments: [
+        {
+          id: 'a1',
+          kind: 'file',
+          mimeType: 'text/plain',
+          data: text,
+          filename: 'note.txt',
+        },
+        {
+          id: 'a2',
+          kind: 'file',
+          mimeType: 'application/pdf',
+          data: pdf,
+          filename: 'scan.pdf',
+        },
+      ],
+    },
+  ]);
+  const content = body.input[0].content;
+  assert.equal(Array.isArray(content), true);
+  assert.match(JSON.stringify(content), /hello rhema/);
+  assert.match(JSON.stringify(content), /"type":"input_file"/);
+  assert.match(JSON.stringify(content), /scan\.pdf/);
+  assert.doesNotMatch(JSON.stringify(content), /\[附件 scan\.pdf\]/);
+});
+
+test('unsupported subscription attachments are rejected before send', () => {
+  const audio = {
+    id: 'aud',
+    kind: 'file',
+    mimeType: 'audio/mpeg',
+    data: 'AAAA',
+    filename: 'clip.mp3',
+  };
+  assert.equal(isSubscriptionAttachmentSupported(audio), false);
+  assert.match(subscriptionAttachmentError([audio]) ?? '', /暂不支持/);
+  assert.throws(() =>
+    buildChatGptResponsesBody('gpt-6.1-sol', [
+      { role: 'user', content: '听这个', attachments: [audio] },
+    ]),
+  );
+});
+
+test('memory tools are sent through additional_tools namespaces', () => {
+  const body = buildChatGptResponsesBody(
+    'gpt-6.1-sol',
+    [{ role: 'user', content: '记住我喜欢猫' }],
+    [
+      {
+        name: 'remember',
+        description: 'store a fact',
+        parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      },
+    ],
+  );
+  assert.equal('tools' in body, false);
+  assert.equal(body.input[0].type, 'additional_tools');
+  assert.equal(body.input[0].tools[0].type, 'namespace');
+  assert.equal(body.input[0].tools[0].tools[0].name, 'remember');
+});
+
+test('subscription memory tool filter keeps only memory tools', () => {
+  const tools = [
+    { def: { name: 'remember' } },
+    { def: { name: 'play_music' } },
+    { def: { name: 'recall' } },
+  ];
+  assert.deepEqual(
+    subscriptionMemoryTools(tools).map((t) => t.def.name),
+    ['remember', 'recall'],
+  );
+});
+
+test('function call stream events map to the existing tool loop ids', () => {
+  const map = createResponsesEventMapper();
+  assert.deepEqual(
+    map({
+      type: 'response.output_item.added',
+      item: {
+        type: 'function_call',
+        id: 'fc_1',
+        call_id: 'call_1',
+        name: 'remember',
+      },
+    }),
+    { toolCallStart: { id: 'call_1', name: 'remember' } },
+  );
+  assert.deepEqual(
+    map({
+      type: 'response.function_call_arguments.delta',
+      item_id: 'fc_1',
+      delta: '{"text":"cats"}',
+    }),
+    { toolCallArgsDelta: { id: 'call_1', chunk: '{"text":"cats"}' } },
+  );
+  assert.deepEqual(
+    map({
+      type: 'response.function_call_arguments.done',
+      item_id: 'fc_1',
+    }),
+    { toolCallEnd: { id: 'call_1' } },
+  );
+});
+
+test('cancel is scoped by streamId and disconnects the native connection', () => {
+  const plugin = readFileSync(
+    new URL(
+      '../native-android-overlay/app/src/main/java/com/gingery/wisteria/plugins/ChatGptAuthPlugin.kt',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const client = readFileSync(
+    new URL(
+      '../native-android-overlay/app/src/main/java/com/gingery/wisteria/plugins/ChatGptResponsesClient.kt',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const js = readFileSync(
+    new URL('../src/api/chatgpt-responses.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(plugin, /ConcurrentHashMap<String, ChatGptResponsesClient\.StreamSession>/);
+  assert.match(plugin, /streams\[streamId\]\?\.cancel\(\)/);
+  assert.doesNotMatch(plugin, /streamCancel/);
+  assert.match(client, /connection\.get\(\)\?\.disconnect\(\)/);
+  assert.match(js, /cancelResponseStream\(\{ streamId \}\)/);
+  assert.match(js, /finishCancelled/);
+});
+
+test('successful memory tool writes still skip background extraction', () => {
+  const src = readFileSync(new URL('../src/lib/chat.ts', import.meta.url), 'utf8');
+  assert.match(src, /memoryWriteSucceeded/);
+  assert.match(src, /subscriptionMemoryTools/);
+  assert.match(src, /runSubscriptionToolLoop/);
+  const extract = readFileSync(
+    new URL('../src/lib/memory/extract.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(extract, /extractorEndpointId/);
+  assert.doesNotMatch(extract, /chatgpt-subscription/);
 });

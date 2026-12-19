@@ -51,6 +51,7 @@ import { getBedroomTheme } from '../lib/bedroom-themes';
 import { styleIdForPersona } from '../lib/persona-style';
 import { afterkiss, useAfterKiss } from '../lib/afterkiss';
 import type { Attachment, Conversation, Endpoint, Message } from '../types';
+import { subscriptionAttachmentError } from '../lib/chatgpt-subscription/attachments';
 
 const SUBSCRIPTION_PLACEHOLDER_ENDPOINT: Endpoint = {
   id: 'chatgpt-subscription',
@@ -515,6 +516,11 @@ function ChatContent({ conversation, globalRipple }: {
       const status = await ChatGptAuth.getStatus();
       if (!status.signedIn || !status.planUsageEnabled) {
         alert('请先在设置里登录 ChatGPT 订阅，并授予订阅用量权限');
+        return;
+      }
+      const blocked = subscriptionAttachmentError(attachments);
+      if (blocked) {
+        alert(blocked);
         return;
       }
     } else if (!endpointId || !model) {

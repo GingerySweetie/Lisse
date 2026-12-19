@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Official ChatGPT plan usage HTTP client: GET /v1/models and
@@ -51,10 +52,23 @@ class ChatGptResponsesClient {
         return out
     }
 
+    class StreamSession {
+        val cancelled = AtomicBoolean(false)
+        val connection = AtomicReference<HttpURLConnection?>(null)
+
+        fun cancel() {
+            cancelled.set(true)
+            try {
+                connection.get()?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun streamResponses(
         accessToken: String,
         body: JSONObject,
-        cancelled: AtomicBoolean,
+        session: StreamSession,
         sink: StreamSink,
     ) {
         if (body.optBoolean("store", true) || !body.optBoolean("stream", false)) {
@@ -69,8 +83,18 @@ class ChatGptResponsesClient {
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "text/event-stream")
         }
+        session.connection.set(conn)
+        if (session.cancelled.get()) {
+            conn.disconnect()
+            throw InterruptedException("已停止")
+        }
         OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(body.toString()) }
-        val code = conn.responseCode
+        val code = try {
+            conn.responseCode
+        } catch (e: Exception) {
+            if (session.cancelled.get()) throw InterruptedException("已停止")
+            throw e
+        }
         if (code !in 200..299) {
             val text = readAll(conn, error = true)
             throw ResponsesHttpException(
@@ -83,8 +107,13 @@ class ChatGptResponsesClient {
         val reader = BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8))
         val data = StringBuilder()
         try {
-            while (!cancelled.get()) {
-                val line = reader.readLine() ?: break
+            while (!session.cancelled.get()) {
+                val line = try {
+                    reader.readLine()
+                } catch (e: Exception) {
+                    if (session.cancelled.get()) throw InterruptedException("已停止")
+                    throw e
+                } ?: break
                 if (line.isEmpty()) {
                     if (data.isNotEmpty()) {
                         emitData(data.toString(), sink)
@@ -97,15 +126,16 @@ class ChatGptResponsesClient {
                     data.append(line.substring(5).trim())
                 }
             }
-            if (data.isNotEmpty() && !cancelled.get()) emitData(data.toString(), sink)
+            if (data.isNotEmpty() && !session.cancelled.get()) emitData(data.toString(), sink)
         } finally {
             try {
                 reader.close()
             } catch (_: Exception) {
             }
             conn.disconnect()
+            session.connection.compareAndSet(conn, null)
         }
-        if (cancelled.get()) throw InterruptedException("已停止")
+        if (session.cancelled.get()) throw InterruptedException("已停止")
     }
 
     private fun emitData(raw: String, sink: StreamSink) {
