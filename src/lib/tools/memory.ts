@@ -13,6 +13,7 @@
 
 import { db, getSettings } from '../../db';
 import { embed } from '../../api/embedding';
+import { insertNovelFacts } from '../memory/store';
 import { newId } from '../id';
 import { retrieveFacts } from '../memory/retrieve';
 import type { FactCategory, MemoryFact } from '../../types';
@@ -26,10 +27,6 @@ const VALID: FactCategory[] = [
   'context',
   'other',
 ];
-
-/** Cosine threshold above which remember() refreshes an existing fact
- *  instead of inserting a near-duplicate. */
-const REMEMBER_MERGE_THRESHOLD = 0.92;
 
 export async function memoryTools(ctx: ToolContext): Promise<Tool[]> {
   if (!ctx.persona) return [];
@@ -48,7 +45,7 @@ function rememberTool(): Tool {
     def: {
       name: 'remember',
       description:
-        '主动把一条值得跨对话保留的事实写入这个人格的记忆池。对话中一旦出现稳定、可复用的信息（工作/住址/偏好/身边的人/持续状况等），应立刻调用，不必等用户说「记一下」。瞬时心情、当下天气、刚才的闲聊不要记。每条事实自含上下文（「她在苏州一家会员店做零售岗，14:00–22:45 排班」而不是「她有班」）。若池里已有高度相似的旧事实，会自动更新那条而不是重复插入。不需要嵌入模型也能写入。',
+        '主动把一条值得跨对话保留的事实写入这个人格的记忆池。对话中一旦出现稳定、可复用的信息（工作/住址/偏好/身边的人/持续状况等），先按人物和主题 recall，对照旧事实；同义改写直接跳过，有新增细节用 update_memory 保留旧细节，仅全新事实才调用，不必等用户说「记一下」。瞬时心情、当下天气、刚才的闲聊不要记。每条事实自含上下文（「她在苏州一家会员店做零售岗，14:00–22:45 排班」而不是「她有班」）。若池里已有高度相似的旧事实，会跳过重复写入。不需要嵌入模型也能写入。',
       parameters: {
         type: 'object',
         properties: {
@@ -75,53 +72,6 @@ function rememberTool(): Tool {
 
       const emb = await embedText(text);
 
-      // Near-duplicate → refresh in place so the pool stays clean.
-      if (emb) {
-        const closest = await findClosestFact(
-          ctx.persona.id,
-          emb.vector,
-          emb.model,
-        );
-        if (closest && closest.score >= REMEMBER_MERGE_THRESHOLD) {
-          const now = Date.now();
-          await db.memoryFacts.update(closest.fact.id, {
-            text,
-            category,
-            embedding: emb.vector,
-            embeddingModel: emb.model,
-            conversationId: ctx.conversationId,
-            updatedAt: now,
-          });
-          return {
-            added: false,
-            updated: true,
-            id: closest.fact.id,
-            category,
-            previousText: closest.fact.text,
-            embedded: true,
-          };
-        }
-      } else {
-        const dup = await findExactTextFact(ctx.persona.id, text);
-        if (dup) {
-          const now = Date.now();
-          await db.memoryFacts.update(dup.id, {
-            text,
-            category,
-            conversationId: ctx.conversationId,
-            updatedAt: now,
-          });
-          return {
-            added: false,
-            updated: true,
-            id: dup.id,
-            category,
-            previousText: dup.text,
-            embedded: false,
-          };
-        }
-      }
-
       const now = Date.now();
       const row: MemoryFact = {
         id: newId(),
@@ -135,10 +85,10 @@ function rememberTool(): Tool {
         createdAt: now,
         updatedAt: now,
       };
-      await db.memoryFacts.add(row);
+      const [result] = await insertNovelFacts([row]);
       return {
-        added: true,
-        id: row.id,
+        added: result.added,
+        id: result.id,
         category,
         embedded: !!emb,
       };
@@ -335,42 +285,4 @@ async function embedText(
   } catch {
     return null;
   }
-}
-
-/** Best cosine match among active facts that share the embedding model. */
-async function findClosestFact(
-  personaId: string,
-  vector: number[],
-  model: string,
-): Promise<{ fact: MemoryFact; score: number } | null> {
-  const facts = await db.memoryFacts
-    .where({ personaId })
-    .filter((f) => !f.archived && f.embeddingModel === model)
-    .toArray();
-  let best: { fact: MemoryFact; score: number } | null = null;
-  for (const fact of facts) {
-    const score = cosine(vector, fact.embedding);
-    if (!best || score > best.score) best = { fact, score };
-  }
-  return best;
-}
-
-async function findExactTextFact(
-  personaId: string,
-  text: string,
-): Promise<MemoryFact | null> {
-  const norm = text.trim().toLowerCase();
-  if (!norm) return null;
-  const facts = await db.memoryFacts
-    .where({ personaId })
-    .filter((f) => !f.archived)
-    .toArray();
-  return facts.find((f) => f.text.trim().toLowerCase() === norm) ?? null;
-}
-
-function cosine(a: number[], b: number[]): number {
-  if (a.length !== b.length || a.length === 0) return -1;
-  let s = 0;
-  for (let i = 0; i < a.length; i++) s += a[i]! * b[i]!;
-  return s;
 }

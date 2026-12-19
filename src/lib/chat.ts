@@ -128,7 +128,7 @@ const MEMORY_CAPABILITY = `# 输出能力：长期记忆（remember / recall / u
 - forget_memory(id, reason?)：归档错误、过时或已被取代的记忆。
 
 规则：
-- 对话中一旦出现可复用的稳定信息，应主动 remember，不必等她说「记一下」
+- 准备写记忆时，先对照已召回的记忆；不确定就按人物和主题 recall。仅仅换个说法、重复提问或引用旧聊天，无需再记。已有事实增加细节时用 update_memory 保留原有信息，仅全新事实用 remember。
 - 她纠正旧说法时，先 recall 再 update_memory 或 forget_memory
 - 每条事实写完整一句、自含上下文；不要向用户复述工具原始返回
 - 即使没有嵌入模型也可以写入；有嵌入时检索会更准`;
