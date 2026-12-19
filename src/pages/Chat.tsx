@@ -20,6 +20,17 @@ import { getSelectedJobIds } from '../lib/workshop/handoff-store';
 import { stripClwdTaskTags } from '../lib/workshop/handoff-protocol';
 import EndpointPicker from '../components/EndpointPicker';
 import ModelSwitcher from '../components/ModelSwitcher';
+import ChatSourcePicker from '../components/ChatSourcePicker';
+import ChatGptAuth, { isChatGptAuthAvailable } from '../lib/native/chatgpt-auth';
+import {
+  API_CHAT_SOURCE,
+  CHATGPT_SUBSCRIPTION_SOURCE,
+  chatSourceLabel,
+  conversationChatSource,
+  conversationUsesSubscription,
+  snapshotConversationRoute,
+  type ConversationChatSource,
+} from '../lib/chatgpt-subscription/source';
 import PersonaPicker from '../components/PersonaPicker';
 import PersonaSecret from '../components/PersonaSecret';
 import StylePicker from '../components/StylePicker';
@@ -40,7 +51,21 @@ import { createStreamUiBatcher } from '../lib/stream-ui';
 import { getBedroomTheme } from '../lib/bedroom-themes';
 import { styleIdForPersona } from '../lib/persona-style';
 import { afterkiss, useAfterKiss } from '../lib/afterkiss';
-import type { Attachment, Conversation, Message } from '../types';
+import type { Attachment, Conversation, Endpoint, Message } from '../types';
+import { subscriptionAttachmentError } from '../lib/chatgpt-subscription/attachments';
+
+const SUBSCRIPTION_PLACEHOLDER_ENDPOINT: Endpoint = {
+  id: 'chatgpt-subscription',
+  name: 'ChatGPT 订阅',
+  baseUrl: 'https://api.openai.com/v1',
+  apiKey: '',
+  format: 'openai',
+  chatModels: [],
+  embeddingModels: [],
+  authStyle: 'bearer',
+  createdAt: 0,
+  updatedAt: 0,
+};
 
 /** One reply's worth of desk-pet cues. Emitted at most once per phase. */
 function trackClawd(personaId?: string | null) {
@@ -114,6 +139,8 @@ function ChatContent({ conversation, globalRipple }: {
   const [model, setModel] = useState<string | null>(null);
   const [personaId, setPersonaId] = useState<string | null>(null);
   const [styleId, setStyleId] = useState<string | null>(null);
+  const [chatgptModel, setChatgptModel] = useState<string | null>(null);
+  const usingSubscription = conversationUsesSubscription(conversation);
 
   useEffect(() => {
     if (!endpoints || !settings) return;
@@ -162,6 +189,10 @@ function ChatContent({ conversation, globalRipple }: {
     const fromConv = conversation?.personaId ?? null;
     setPersonaId(fromConv ?? settings.defaultPersonaId);
   }, [settings, conversation]);
+
+  useEffect(() => {
+    setChatgptModel(conversation?.chatgptModel ?? null);
+  }, [conversation?.id, conversation?.chatgptModel]);
 
   useEffect(() => {
     if (!settings) return;
@@ -424,10 +455,6 @@ function ChatContent({ conversation, globalRipple }: {
     return styles?.find((s) => s.id === styleId);
   }
 
-  function selectedEndpoint() {
-    return endpoints?.find((e) => e.id === endpointId);
-  }
-
   /** Other personas in the group (excluding the current responder). */
   function groupOthers() {
     const ids = conversation?.personaIds ?? [];
@@ -462,15 +489,43 @@ function ChatContent({ conversation, globalRipple }: {
     attachments: Attachment[],
     opts?: { deepThink?: boolean },
   ) {
-    if (!endpointId || !model) return;
-    const ep = selectedEndpoint();
+    const clickConversation = snapshotConversationRoute(conversation);
+    const clickUsingSubscription = conversationUsesSubscription(clickConversation);
+    const sendModel = clickUsingSubscription ? chatgptModel : model;
+    if (clickUsingSubscription) {
+      if (!clickConversation) return;
+      if (!sendModel) {
+        alert('请先选择 ChatGPT 订阅模型');
+        return;
+      }
+      if (!isChatGptAuthAvailable()) {
+        alert('ChatGPT 订阅仅能在紫藤 Android APK 中使用');
+        return;
+      }
+      const status = await ChatGptAuth.getStatus();
+      if (!status.signedIn || !status.planUsageEnabled) {
+        alert('请先在设置里登录 ChatGPT 订阅，并授予订阅用量权限');
+        return;
+      }
+      const blocked = subscriptionAttachmentError(attachments);
+      if (blocked) {
+        alert(blocked);
+        return;
+      }
+    } else if (!endpointId || !model) {
+      return;
+    }
+    const ep = clickUsingSubscription
+      ? (endpoints?.find((e) => e.id === endpointId) ??
+        SUBSCRIPTION_PLACEHOLDER_ENDPOINT)
+      : endpoints?.find((e) => e.id === endpointId);
     if (!ep) return;
 
-    let conv: Conversation | undefined = conversation;
+    let conv: Conversation | undefined = clickConversation;
     if (!conv) {
       conv = await createConversation({
         endpointId: ep.id,
-        model,
+        model: model ?? sendModel ?? '',
         personaId: personaId ?? undefined,
         styleId: styleId ?? undefined,
       });
@@ -497,7 +552,7 @@ function ChatContent({ conversation, globalRipple }: {
       await sendMessage({
         conversation: conv,
         endpoint: ep,
-        model,
+        model: sendModel ?? model ?? '',
         userText: text,
         attachments,
         persona: selectedPersona(),
@@ -510,10 +565,12 @@ function ChatContent({ conversation, globalRipple }: {
           conversation?.id === conv.id && branch.length > 0 ? branch : undefined,
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta, stripClwdTaskTags);
         },
         onThinking: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
@@ -535,7 +592,7 @@ function ChatContent({ conversation, globalRipple }: {
           const epToUse = override
             ? (endpoints?.find((e) => e.id === override.endpointId) ?? ep)
             : ep;
-          const modelToUse = override?.model ?? model;
+          const modelToUse = override?.model ?? sendModel ?? model ?? '';
           const speakerOthers = personas.filter(
             (p) => allIds.includes(p.id) && p.id !== speaker.id,
           );
@@ -564,11 +621,13 @@ function ChatContent({ conversation, globalRipple }: {
         }
       }
 
-      await saveSettings({
-        defaultEndpointId: ep.id,
-        defaultModel: model,
-        defaultPersonaId: personaId,
-      });
+      if (!clickUsingSubscription) {
+        await saveSettings({
+          defaultEndpointId: ep.id,
+          defaultModel: model,
+          defaultPersonaId: personaId,
+        });
+      }
     } catch (e) {
       if (!controller.signal.aborted) {
         emitClawd({ type: 'stream-error' });
@@ -577,10 +636,12 @@ function ChatContent({ conversation, globalRipple }: {
       const { formatStorageError } = await import('../lib/storage-guards');
       alert(formatStorageError(e));
     } finally {
-      endChatStream();
-      streamUi.reset();
-      // Only clear abortRef if it still points to OUR controller — handleEdit
-      // may have already installed a new controller while we were awaiting.
+      // A later send may already own the composer. The cancelled turn must
+      // not clear the new reply's streaming state.
+      if (abortRef.current === controller || abortRef.current === null) {
+        endChatStream();
+        streamUi.reset();
+      }
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -622,12 +683,50 @@ function ChatContent({ conversation, globalRipple }: {
     await handlePicker(endpointId, nextModel);
   }
 
+  async function handleChatSource(next: ConversationChatSource) {
+    if (!conversation) return;
+    if (next === CHATGPT_SUBSCRIPTION_SOURCE) {
+      if (!isChatGptAuthAvailable()) {
+        alert('ChatGPT 订阅仅能在紫藤 Android APK 中使用');
+        return;
+      }
+      const status = await ChatGptAuth.getStatus();
+      if (!status.signedIn) {
+        alert('请先在设置里 Continue with ChatGPT 登录');
+        return;
+      }
+      if (!status.planUsageEnabled) {
+        alert('当前登录未授予 ChatGPT 订阅用量，请重新授权');
+        return;
+      }
+    }
+    await db.conversations.update(conversation.id, {
+      chatSource: next === CHATGPT_SUBSCRIPTION_SOURCE ? next : API_CHAT_SOURCE,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async function handleChatgptModel(slug: string) {
+    setChatgptModel(slug);
+    if (!conversation) return;
+    await db.conversations.update(conversation.id, {
+      chatgptModel: slug,
+      updatedAt: Date.now(),
+    });
+  }
+
   async function handleEdit(message: Message, newText: string) {
-    if (!conversation || !endpointId || !model) {
+    const clickConversation = snapshotConversationRoute(conversation);
+    const clickUsingSubscription = conversationUsesSubscription(clickConversation);
+    const sendModel = clickUsingSubscription ? chatgptModel : model;
+    if (!clickConversation || !sendModel) {
       console.warn('[edit] 缺少 endpoint / model, 跳过');
       return;
     }
-    const ep = selectedEndpoint();
+    const ep = clickUsingSubscription
+      ? (endpoints?.find((e) => e.id === endpointId) ??
+        SUBSCRIPTION_PLACEHOLDER_ENDPOINT)
+      : endpoints?.find((e) => e.id === endpointId);
     if (!ep) {
       console.warn('[edit] selectedEndpoint() 返回空, 跳过');
       return;
@@ -640,20 +739,22 @@ function ChatContent({ conversation, globalRipple }: {
     const clawd = trackClawd(selectedPersona()?.id);
     try {
       await editUserMessage({
-        conversation,
+        conversation: clickConversation,
         message,
         newText,
         endpoint: ep,
-        model,
+        model: sendModel,
         persona: selectedPersona(),
         style: selectedStyle(),
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
@@ -668,15 +769,25 @@ function ChatContent({ conversation, globalRipple }: {
       // 避免「保存并重发」点完没动静.
       console.error('[edit] 重发失败:', e);
     } finally {
-      endChatStream();
-      streamUi.reset();
-      abortRef.current = null;
+      if (abortRef.current === controller || abortRef.current === null) {
+        endChatStream();
+        streamUi.reset();
+      }
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
     }
   }
 
   async function handleRegenerate(message: Message) {
-    if (!conversation || !endpointId || !model) return;
-    const ep = selectedEndpoint();
+    const clickConversation = snapshotConversationRoute(conversation);
+    const clickUsingSubscription = conversationUsesSubscription(clickConversation);
+    const sendModel = clickUsingSubscription ? chatgptModel : model;
+    if (!clickConversation || !sendModel) return;
+    const ep = clickUsingSubscription
+      ? (endpoints?.find((e) => e.id === endpointId) ??
+        SUBSCRIPTION_PLACEHOLDER_ENDPOINT)
+      : endpoints?.find((e) => e.id === endpointId);
     if (!ep) return;
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -686,19 +797,21 @@ function ChatContent({ conversation, globalRipple }: {
     const clawd = trackClawd(selectedPersona()?.id);
     try {
       await regenerateAssistant({
-        conversation,
+        conversation: clickConversation,
         message,
         endpoint: ep,
-        model,
+        model: sendModel,
         persona: selectedPersona(),
         style: selectedStyle(),
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
@@ -709,8 +822,10 @@ function ChatContent({ conversation, globalRipple }: {
       if (!controller.signal.aborted) emitClawd({ type: 'stream-error' });
       console.error('[regenerate] 重生成失败:', e);
     } finally {
-      endChatStream();
-      streamUi.reset();
+      if (abortRef.current === controller || abortRef.current === null) {
+        endChatStream();
+        streamUi.reset();
+      }
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -908,7 +1023,19 @@ function ChatContent({ conversation, globalRipple }: {
               新聊天
             </span>
           )}
-          <div style={{ width: 28 }} />
+          <span
+            style={{
+              fontSize: 11,
+              letterSpacing: '0.04em',
+              color: skin
+                ? skin.tu
+                : ripple
+                  ? 'rgba(96, 110, 124, 0.75)'
+                  : 'hsla(268, 20%, 40%, 0.8)',
+            }}
+          >
+            {chatSourceLabel(conversationChatSource(conversation))}
+          </span>
         </header>
 
         {/* Wallpaper applies only to this body (date sep + message stream).
@@ -1029,7 +1156,11 @@ function ChatContent({ conversation, globalRipple }: {
           onSend={handleSend}
           onAbort={handleAbort}
           busy={busy}
-          disabled={hasNoEndpoints || !endpointId || !model}
+          disabled={
+            usingSubscription
+              ? !chatgptModel
+              : hasNoEndpoints || !endpointId || !model
+          }
           hideMoodTags={ripple}
         />
       </div>
@@ -1072,6 +1203,14 @@ function ChatContent({ conversation, globalRipple }: {
               compact
               value={settings?.styleUserInject ?? 'off'}
               onChange={(next) => void saveSettings({ styleUserInject: next })}
+            />
+          </MenuRow>
+          <MenuRow label="来源">
+            <ChatSourcePicker
+              conversation={conversation}
+              chatgptModel={chatgptModel}
+              onChangeSource={(next) => void handleChatSource(next)}
+              onChangeModel={(slug) => void handleChatgptModel(slug)}
             />
           </MenuRow>
           <MenuRow label="接口">

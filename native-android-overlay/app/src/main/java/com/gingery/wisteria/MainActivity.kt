@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.BridgeActivity
+import com.gingery.wisteria.plugins.ChatGptAuthPlugin
 import com.gingery.wisteria.plugins.AccessibilityCapturePlugin
 import com.gingery.wisteria.plugins.BillSnifferPlugin
 import com.gingery.wisteria.plugins.FileSaverPlugin
@@ -29,6 +30,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(FileSaverPlugin::class.java)
         registerPlugin(SystemBarsPlugin::class.java)
         registerPlugin(LauncherIconPlugin::class.java)
+        registerPlugin(ChatGptAuthPlugin::class.java)
         super.onCreate(savedInstanceState)
 
         // Capacitor 8's BridgeActivity calls

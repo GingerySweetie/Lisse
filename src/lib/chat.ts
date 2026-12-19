@@ -25,7 +25,7 @@ import {
   formatPinnedFactsBlock,
   extractAndStoreFacts,
 } from './memory';
-import { availableTools, type Tool } from './tools';
+import { availableTools, findTool, type Tool } from './tools';
 import { runToolLoop } from './tools/loop';
 import { buildGroupTurns, groupAwarenessSnippet } from './group';
 import { formatStatusBlock } from './behavior';
@@ -47,6 +47,14 @@ import { formatLastWeekDiaryBlock } from './weekly-diary';
 import { trimHistoryForContext } from './history-window';
 import { assertChatMessageSize, formatStorageError } from './storage-guards';
 import { afterkiss } from './afterkiss';
+import {
+  freezeTurnRoute,
+  snapshotConversationRoute,
+} from './chatgpt-subscription/source';
+import { subscriptionAttachmentError } from './chatgpt-subscription/attachments';
+import { runSubscriptionToolLoop } from './chatgpt-subscription/tool-loop';
+import { subscriptionMemoryTools } from './chatgpt-subscription/memory-tools';
+import { streamChatGptResponses } from '../api/chatgpt-responses';
 
 /**
  * Capability description injected as a stable system turn so the model
@@ -191,6 +199,20 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
   const now = Date.now();
   const isNudge = userText.trimStart().startsWith('[nudge]');
   const lean = economy === true || isNudge;
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
+  const route = freezeTurnRoute({
+    conversation: conversationSnapshot,
+    endpoint,
+    model,
+    economy: lean,
+  });
+  const viaSubscription = route.viaSubscription;
+  const turnEndpointId = route.endpointId;
+  const turnModel = route.model;
+  if (viaSubscription) {
+    const blocked = subscriptionAttachmentError(attachments);
+    if (blocked) throw new Error(blocked);
+  }
 
   // Reject novel-length pastes before they hit IndexedDB — oversized rows
   // have OOMed the chat UI and, after a panicked replace-import, wiped DBs.
@@ -217,8 +239,8 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     attachments: attachments && attachments.length > 0 ? attachments : undefined,
     bookAnchor,
     status: 'done',
-    endpointId: endpoint.id,
-    model,
+    endpointId: turnEndpointId,
+    model: turnModel,
     createdAt: now,
   };
   const assistantMessage: Message = {
@@ -228,8 +250,8 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     role: 'assistant',
     content: '',
     status: 'streaming',
-    endpointId: endpoint.id,
-    model,
+    endpointId: turnEndpointId,
+    model: turnModel,
     // Tag the message with the persona that's about to author it, so
     // group conversations can attribute each turn correctly.
     personaId: persona?.id,
@@ -249,8 +271,13 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
         currentLeafId: assistantMessage.id,
         updatedAt: now,
         ...(branch.length === 0 && { title: deriveTitle(userText) }),
-        defaultEndpointId: endpoint.id,
-        defaultModel: model,
+        // Keep the original API endpoint/model on the conversation so
+        // switching back, nudges, and diary resolution stay on that path.
+        ...(!viaSubscription && {
+          defaultEndpointId: endpoint.id,
+          defaultModel: model,
+        }),
+        ...(viaSubscription && { chatgptModel: turnModel }),
         ...(persona && { personaId: persona.id }),
         ...(style && { styleId: style.id }),
       });
@@ -263,7 +290,8 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     assistantMessageId: assistantMessage.id,
     userMessageId: userMessage.id,
     endpoint,
-    model,
+    model: turnModel,
+    viaSubscription,
     persona,
     style,
     groupOthers,
@@ -377,6 +405,12 @@ export async function editUserMessage(opts: {
     throw new Error(formatStorageError(err), { cause: err });
   }
   const now = Date.now();
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
+  const route = freezeTurnRoute({
+    conversation: conversationSnapshot,
+    endpoint,
+    model,
+  });
 
   const newUser: Message = {
     id: newId(),
@@ -385,8 +419,8 @@ export async function editUserMessage(opts: {
     role: 'user',
     content: newText,
     status: 'done',
-    endpointId: endpoint.id,
-    model,
+    endpointId: route.endpointId,
+    model: route.model,
     createdAt: now,
   };
   const newAssistant: Message = {
@@ -396,8 +430,8 @@ export async function editUserMessage(opts: {
     role: 'assistant',
     content: '',
     status: 'streaming',
-    endpointId: endpoint.id,
-    model,
+    endpointId: route.endpointId,
+    model: route.model,
     personaId: persona?.id,
     createdAt: now + 1,
   };
@@ -431,7 +465,8 @@ export async function editUserMessage(opts: {
   await streamAssistant({
     assistantMessageId: newAssistant.id,
     endpoint,
-    model,
+    model: route.model,
+    viaSubscription: route.viaSubscription,
     persona,
     style,
     groupOthers,
@@ -483,6 +518,12 @@ export async function regenerateAssistant(opts: {
     throw new Error('regenerateAssistant: must be called on an assistant message');
   }
   const now = Date.now();
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
+  const route = freezeTurnRoute({
+    conversation: conversationSnapshot,
+    endpoint,
+    model,
+  });
 
   const newAssistant: Message = {
     id: newId(),
@@ -491,8 +532,8 @@ export async function regenerateAssistant(opts: {
     role: 'assistant',
     content: '',
     status: 'streaming',
-    endpointId: endpoint.id,
-    model,
+    endpointId: route.endpointId,
+    model: route.model,
     // In group mode the regenerator may belong to a different persona
     // than the original; tag with the current responder.
     personaId: persona?.id ?? message.personaId,
@@ -514,7 +555,8 @@ export async function regenerateAssistant(opts: {
   await streamAssistant({
     assistantMessageId: newAssistant.id,
     endpoint,
-    model,
+    model: route.model,
+    viaSubscription: route.viaSubscription,
     persona,
     style,
     groupOthers,
@@ -622,6 +664,8 @@ async function streamAssistant(args: {
   userMessageId?: string;
   endpoint: Endpoint;
   model: string;
+  /** Frozen at send/edit/regenerate start. Do not re-read conversation.chatSource. */
+  viaSubscription?: boolean;
   persona?: Persona;
   style?: WritingStyle;
   /** In a group conversation, the OTHER personas (not the responder). */
@@ -641,6 +685,7 @@ async function streamAssistant(args: {
     userMessageId,
     endpoint,
     model,
+    viaSubscription: frozenViaSubscription,
     persona,
     style,
     groupOthers,
@@ -938,29 +983,51 @@ async function streamAssistant(args: {
   });
 
   const liveToolCalls: ToolCallRecord[] = [];
-  const result = await runToolLoop({
-    endpoint,
-    model,
-    initialTurns: turns,
-    tools,
-    ctx: { persona, conversationId: convId },
-    signal,
-    thinking: thinkingOptsFromEndpoint(endpoint, {
-      effort,
-      disable: economy === true,
-    }),
-    callbacks: {
-      onTextDelta: (d) => onDelta?.(d, assistantMessageId),
-      onThinkingDelta: (d) => onThinking?.(d, assistantMessageId),
-      onToolCallResolved: async (call) => {
-        liveToolCalls.push(call);
-        // Persist incrementally so chips show before next round finishes.
-        await db.messages.update(assistantMessageId, {
-          toolCalls: [...liveToolCalls],
-        });
-      },
-    },
-  });
+  const viaSubscription = frozenViaSubscription === true && economy !== true;
+  const memoryTools = viaSubscription ? subscriptionMemoryTools(tools) : tools;
+  const result = viaSubscription
+    ? await runSubscriptionToolLoop({
+        stream: streamChatGptResponses,
+        lookupTool: findTool,
+        model,
+        initialTurns: turns,
+        tools: memoryTools,
+        ctx: { persona, conversationId: convId },
+        signal,
+        callbacks: {
+          onTextDelta: (d) => onDelta?.(d, assistantMessageId),
+          onThinkingDelta: (d) => onThinking?.(d, assistantMessageId),
+          onToolCallResolved: async (call) => {
+            liveToolCalls.push(call);
+            await db.messages.update(assistantMessageId, {
+              toolCalls: [...liveToolCalls],
+            });
+          },
+        },
+      })
+    : await runToolLoop({
+        endpoint,
+        model,
+        initialTurns: turns,
+        tools,
+        ctx: { persona, conversationId: convId },
+        signal,
+        thinking: thinkingOptsFromEndpoint(endpoint, {
+          effort,
+          disable: economy === true,
+        }),
+        callbacks: {
+          onTextDelta: (d) => onDelta?.(d, assistantMessageId),
+          onThinkingDelta: (d) => onThinking?.(d, assistantMessageId),
+          onToolCallResolved: async (call) => {
+            liveToolCalls.push(call);
+            // Persist incrementally so chips show before next round finishes.
+            await db.messages.update(assistantMessageId, {
+              toolCalls: [...liveToolCalls],
+            });
+          },
+        },
+      });
 
   const finalStatus: Message['status'] = result.errored ? 'error' : 'done';
 
@@ -981,7 +1048,9 @@ async function streamAssistant(args: {
         conversationId: convId,
         assistantMessageId,
         dispatch: {
-          account: settings.workshopEndpointId || endpoint.id,
+          account:
+            settings.workshopEndpointId ||
+            (viaSubscription ? settings.defaultEndpointId || endpoint.id : endpoint.id),
           model: workerModel,
         },
       });
@@ -1123,6 +1192,12 @@ export async function letPersonaSpeak(opts: {
   const branch = await getActiveBranch(conversation);
   const parentId = branch.at(-1)?.id ?? null;
   const now = Date.now();
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
+  const route = freezeTurnRoute({
+    conversation: conversationSnapshot,
+    endpoint,
+    model,
+  });
 
   const newAssistant: Message = {
     id: newId(),
@@ -1131,8 +1206,8 @@ export async function letPersonaSpeak(opts: {
     role: 'assistant',
     content: '',
     status: 'streaming',
-    endpointId: endpoint.id,
-    model,
+    endpointId: route.endpointId,
+    model: route.model,
     personaId: persona.id,
     createdAt: now,
   };
@@ -1151,7 +1226,8 @@ export async function letPersonaSpeak(opts: {
   await streamAssistant({
     assistantMessageId: newAssistant.id,
     endpoint,
-    model,
+    model: route.model,
+    viaSubscription: route.viaSubscription,
     persona,
     style,
     groupOthers,

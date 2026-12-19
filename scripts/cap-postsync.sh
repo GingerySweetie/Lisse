@@ -95,6 +95,27 @@ if ! grep -q 'android.permission.PACKAGE_USAGE_STATS' "$MANIFEST"; then
     "$MANIFEST"
   rm -f "$MANIFEST.bak"
 fi
+if ! grep -q 'android.permission.FOREGROUND_SERVICE"' "$MANIFEST"; then
+  echo "[postsync] adding FOREGROUND_SERVICE permission"
+  sed -i.bak \
+    's|<application|<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <application|' \
+    "$MANIFEST"
+  rm -f "$MANIFEST.bak"
+fi
+if ! grep -q 'android.permission.FOREGROUND_SERVICE_DATA_SYNC' "$MANIFEST"; then
+  echo "[postsync] adding FOREGROUND_SERVICE_DATA_SYNC permission"
+  sed -i.bak \
+    's|<application|<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <application|' \
+    "$MANIFEST"
+  rm -f "$MANIFEST.bak"
+fi
+if ! grep -q 'android.permission.POST_NOTIFICATIONS' "$MANIFEST"; then
+  echo "[postsync] adding POST_NOTIFICATIONS permission"
+  sed -i.bak \
+    's|<application|<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <application|' \
+    "$MANIFEST"
+  rm -f "$MANIFEST.bak"
+fi
 if ! grep -q 'android.permission.QUERY_ALL_PACKAGES' "$MANIFEST"; then
   echo "[postsync] adding QUERY_ALL_PACKAGES permission"
   ensure_tools_ns
@@ -174,6 +195,14 @@ browser_activity = """        <activity
 if "InAppBrowserActivity" not in src:
     src = re.sub(r'(\s*</application>)', '\n' + browser_activity + r'\1', src, count=1)
 
+chatgpt_login_service = """        <service
+            android:name="com.gingery.wisteria.plugins.ChatGptLoginService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+"""
+if "ChatGptLoginService" not in src:
+    src = re.sub(r'(\s*</application>)', '\n' + chatgpt_login_service + r'\1', src, count=1)
+
 # Edge-to-edge: allow content to extend into display cutouts (notches /
 # punch-holes). "shortEdges" lets the WebView render up to the cutout on
 # the short edges (top/bottom), which is the standard immersive-status-bar
@@ -212,6 +241,16 @@ if "kotlin-android" not in src:
         count=1,
     )
 
+# AppAuth's library manifest requires this placeholder even though
+# ChatGPT plan usage redirects to the 127.0.0.1 loopback, not a custom scheme.
+if "appAuthRedirectScheme" not in src:
+    src = re.sub(
+        r"(defaultConfig\s*\{\s*\n)",
+        r"\1        manifestPlaceholders = [appAuthRedirectScheme: 'com.gingery.wisteria']\n",
+        src,
+        count=1,
+    )
+
 # Kotlin stdlib + localbroadcastmanager (used by BillSnifferPlugin).
 kotlin_block = """    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
     implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.1.0'
@@ -229,6 +268,21 @@ if "kotlin-stdlib" not in src:
 # pulls webkit in as a transitive implementation dependency, which the
 # app module cannot compile against. Pin the same version Capacitor 8
 # uses.
+if "net.openid:appauth" not in src:
+    src = re.sub(
+        r"(dependencies\s*\{\s*\n)",
+        "\\1    implementation 'net.openid:appauth:0.11.1'\\n"
+        "    implementation 'androidx.browser:browser:1.8.0'\\n"
+        "    implementation 'androidx.security:security-crypto:1.1.0-alpha06'\\n"
+        "    implementation 'com.nimbusds:nimbus-jose-jwt:9.40'\\n",
+        src,
+        count=1,
+    )
+src = src.replace(
+    "androidx.security:security-crypto:1.0.0",
+    "androidx.security:security-crypto:1.1.0-alpha06",
+)
+
 if "androidx.webkit:webkit" not in src:
     src = re.sub(
         r"(dependencies\s*\{\s*\n)",
@@ -304,6 +358,12 @@ EXPECTED=(
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/InAppBrowserActivity.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/FileSaverPlugin.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/LauncherIconPlugin.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptAuthPlugin.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptLoopbackServer.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptCredentialStore.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptOAuthClient.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptResponsesClient.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptLoginService.kt"
 )
 for f in "${EXPECTED[@]}"; do
   if [ ! -f "$f" ]; then
@@ -318,7 +378,8 @@ for marker in 'registerPlugin(StepCounterPlugin' \
               'registerPlugin(UsageStatsPlugin' \
               'registerPlugin(AccessibilityCapturePlugin' \
               'registerPlugin(InAppBrowserPlugin' \
-              'registerPlugin(LauncherIconPlugin'; do
+              'registerPlugin(LauncherIconPlugin' \
+              'registerPlugin(ChatGptAuthPlugin'; do
   if ! grep -q "$marker" \
       "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/MainActivity.kt"; then
     echo "[postsync] ERROR: MainActivity.kt doesn't $marker" >&2

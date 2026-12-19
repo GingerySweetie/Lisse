@@ -16,6 +16,7 @@ import {
   weeklyDiaryTick,
 } from '../lib/weekly-diary';
 import { DEFAULT_TRAVEL_DAEMON, mergeTravelCfg } from '../lib/travel';
+import ChatGptSubscriptionSettings from '../components/ChatGptSubscriptionSettings';
 
 export default function SettingsPage() {
   const endpoints = useLiveQuery(
@@ -81,6 +82,7 @@ export default function SettingsPage() {
             />
           )}
 
+          <ChatGptSubscriptionSettings />
           <MemorySettings />
           <WorkshopHandoffSettings />
           <ProactiveNudgeSettings />
