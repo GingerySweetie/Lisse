@@ -7,6 +7,7 @@ import {
   findEntry,
   pageStartFor,
   suggest,
+  thirdLetterBands,
 } from '../lib/dict/bands';
 import DictionaryTrail, { recordLookup } from './DictionaryTrail';
 import { dictionarySections } from '../lib/dict/sections';
@@ -27,6 +28,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
   const [searching, setSearching] = useState(false);
   const [trail, setTrail] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [showThird, setShowThird] = useState(false);
   const anchor = useRef<number | null>(null);
   function visit(id: number) {
     void recordLookup(book.id, anchor.current, id).catch(() => setNotice('路径保存失败'));
@@ -131,6 +133,11 @@ export default function DictionaryReader({ book }: { book: Book }) {
   const pages = Math.max(1, Math.ceil(total / DICT_PAGE_SIZE));
   const letter = session ? bandAt(session.bands, cursor) : null;
   const prefix = letter ? bandAt(letter.children, cursor) : null;
+  const thirdBands = useMemo(
+    () => showThird && session && prefix ? thirdLetterBands(session.keys, prefix) : [],
+    [showThird, session, prefix],
+  );
+  const third = bandAt(thirdBands, cursor);
   const suggestions =
     source && suggestOpen && query.trim() ? suggest(source, query, 8) : [];
 
@@ -255,6 +262,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
                 jump(0);
                 setOriginal(next.ids[0] ?? 0);
                 setExpanded(false);
+                setShowThird(false);
               }}>
               {sections.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
             </select>
@@ -263,7 +271,7 @@ export default function DictionaryReader({ book }: { book: Book }) {
           <div className="truncate text-[11px] font-light text-ink-500">
             词典 · {sourceLabel}
             {total > 0 ? ` · ${total.toLocaleString('en-US')} 条` : ''}
-            {letter ? ` · ${letter.label}${prefix && prefix.label !== letter.label ? ` / ${prefix.label}` : ''}` : ''}
+            {letter ? ` · ${letter.label}${prefix && prefix.label !== letter.label ? ` / ${prefix.label}` : ''}${third && third.label !== prefix?.label ? ` / ${third.label}` : ''}` : ''}
           </div>
         </div>
         <button aria-label="查词路径" disabled={!source} className="p-2 text-ink-500" onClick={() => { if (anchor.current === null && source?.keys[original]) visit(original); setTrail(true); }}><GitBranch size={17}/></button>
@@ -395,8 +403,9 @@ export default function DictionaryReader({ book }: { book: Book }) {
         </div>
       </div>
       {section?.name === '正文' && session && <aside className="flex min-h-0 shrink-0 border-l border-lavender-100 bg-white/45">
-        {expanded && letter && <ThicknessBar key={letter.start} bands={letter.children} cursor={cursor} label={letter.label + ' 的分布'} onJump={jump}/>}
-        <ThicknessBar bands={session.bands} cursor={cursor} label="字母厚度" onJump={index => { setExpanded(true); jump(index); }}/>
+        {thirdBands.length > 0 && <ThicknessBar key={'third-' + prefix?.start} bands={thirdBands} cursor={cursor} label={prefix?.label + ' 的第三字母分布'} onJump={jump}/>}
+        {expanded && letter && <ThicknessBar key={letter.start} bands={letter.children} cursor={cursor} label={letter.label + ' 的分布'} onJump={index => { setShowThird(true); jump(index); }}/>}
+        <ThicknessBar bands={session.bands} cursor={cursor} label="字母厚度" onJump={index => { setExpanded(true); setShowThird(false); jump(index); }}/>
       </aside>}
       </div>
     </div>
