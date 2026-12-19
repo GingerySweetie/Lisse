@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ChatGptAuth, {
   isChatGptAuthAvailable,
   type ChatGptModelOption,
@@ -11,6 +11,10 @@ import {
   type ConversationChatSource,
 } from '../lib/chatgpt-subscription/source';
 import type { Conversation } from '../types';
+
+import { streamChatGptResponses } from '../api/chatgpt-responses';
+
+const SOL_MODEL = 'gpt-5.6-sol';
 
 interface Props {
   conversation: Conversation | undefined;
@@ -30,9 +34,49 @@ export default function ChatSourcePicker({
   const [models, setModels] = useState<ChatGptModelOption[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  const probe = useRef<AbortController | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [catalogReady, setCatalogReady] = useState(false);
+  const solListed = models.some((model) => model.slug === SOL_MODEL);
+
+  async function testSol() {
+    if (probe.current) return;
+    const controller = new AbortController();
+    probe.current = controller;
+    setTesting(true);
+    setError(null);
+    try {
+      for await (const event of streamChatGptResponses({
+        model: SOL_MODEL,
+        messages: [{ role: 'user', content: 'Reply only OK.' }],
+        signal: controller.signal,
+      })) {
+        if (controller.signal.aborted) return;
+        if (event.type === 'error') throw new Error(event.errorMessage || '订阅请求失败');
+        if (event.type === 'done') {
+          onChangeModel(SOL_MODEL);
+          return;
+        }
+      }
+      throw new Error('未收到完成状态');
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError('5.6 Sol 测试失败：' + (err instanceof Error ? err.message : String(err)));
+      }
+    } finally {
+      if (probe.current === controller) {
+        probe.current = null;
+        setTesting(false);
+      }
+    }
+  }
+
   useEffect(() => {
     if (source !== CHATGPT_SUBSCRIPTION_SOURCE || !native) return;
     let cancelled = false;
+    setCatalogReady(false);
+    setTesting(false);
+    setModels([]);
     void ChatGptAuth.listModels()
       .then((res) => {
         if (cancelled) return;
@@ -48,12 +92,14 @@ export default function ChatSourcePicker({
         if (!cancelled) {
           setError(err instanceof Error ? err.message : String(err));
         }
-      });
+      }).finally(() => { if (!cancelled) setCatalogReady(true); });
     return () => {
+      probe.current?.abort();
+      probe.current = null;
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, native]);
+  }, [source, native, conversation?.id]);
 
   return (
     <div className="flex flex-col gap-2">
@@ -85,16 +131,23 @@ export default function ChatSourcePicker({
           {error && <p className="text-[11px] text-red-600">{error}</p>}
           <select
             className="rounded-lg border border-lavender-200 bg-white px-2 py-1 text-sm"
+            disabled={testing}
             value={chatgptModel ?? ''}
             onChange={(e) => onChangeModel(e.target.value)}
           >
-            {models.length === 0 && <option value="">正在读取订阅模型…</option>}
+            {models.length === 0 && <option value="">{catalogReady ? '无可列出的订阅模型' : '正在读取订阅模型…'}</option>}
+            {!solListed && chatgptModel === SOL_MODEL && <option value={SOL_MODEL}>GPT-5.6-Sol</option>}
             {models.map((m) => (
               <option key={m.slug} value={m.slug}>
                 {m.displayName}
               </option>
             ))}
           </select>
+          {catalogReady && !solListed && chatgptModel !== SOL_MODEL && (
+            <button type="button" className="btn-secondary" disabled={testing} onClick={() => void testSol()}>
+              {testing ? '正在测试 5.6 Sol…' : '用一条短请求测试并选用 5.6 Sol'}
+            </button>
+          )}
         </>
       )}
     </div>
