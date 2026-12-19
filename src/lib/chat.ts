@@ -47,6 +47,9 @@ import { formatLastWeekDiaryBlock } from './weekly-diary';
 import { trimHistoryForContext } from './history-window';
 import { assertChatMessageSize, formatStorageError } from './storage-guards';
 import { afterkiss } from './afterkiss';
+import { streamChatGptResponses } from '../api/chatgpt-responses';
+import { shouldSendViaSubscription } from './chatgpt-subscription/source';
+import type { ToolLoopResult } from './tools/loop';
 
 /**
  * Capability description injected as a stable system turn so the model
@@ -191,6 +194,14 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
   const now = Date.now();
   const isNudge = userText.trimStart().startsWith('[nudge]');
   const lean = economy === true || isNudge;
+  const viaSubscription = shouldSendViaSubscription({
+    conversation,
+    economy: lean,
+  });
+  const turnEndpointId = viaSubscription ? 'chatgpt-subscription' : endpoint.id;
+  const turnModel = viaSubscription
+    ? conversation.chatgptModel || model
+    : model;
 
   // Reject novel-length pastes before they hit IndexedDB — oversized rows
   // have OOMed the chat UI and, after a panicked replace-import, wiped DBs.
@@ -217,8 +228,8 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     attachments: attachments && attachments.length > 0 ? attachments : undefined,
     bookAnchor,
     status: 'done',
-    endpointId: endpoint.id,
-    model,
+    endpointId: turnEndpointId,
+    model: turnModel,
     createdAt: now,
   };
   const assistantMessage: Message = {
@@ -228,8 +239,8 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     role: 'assistant',
     content: '',
     status: 'streaming',
-    endpointId: endpoint.id,
-    model,
+    endpointId: turnEndpointId,
+    model: turnModel,
     // Tag the message with the persona that's about to author it, so
     // group conversations can attribute each turn correctly.
     personaId: persona?.id,
@@ -249,8 +260,13 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
         currentLeafId: assistantMessage.id,
         updatedAt: now,
         ...(branch.length === 0 && { title: deriveTitle(userText) }),
-        defaultEndpointId: endpoint.id,
-        defaultModel: model,
+        // Keep the original API endpoint/model on the conversation so
+        // switching back, nudges, and diary resolution stay on that path.
+        ...(!viaSubscription && {
+          defaultEndpointId: endpoint.id,
+          defaultModel: model,
+        }),
+        ...(viaSubscription && { chatgptModel: turnModel }),
         ...(persona && { personaId: persona.id }),
         ...(style && { styleId: style.id }),
       });
@@ -263,7 +279,7 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     assistantMessageId: assistantMessage.id,
     userMessageId: userMessage.id,
     endpoint,
-    model,
+    model: turnModel,
     persona,
     style,
     groupOthers,
@@ -938,29 +954,42 @@ async function streamAssistant(args: {
   });
 
   const liveToolCalls: ToolCallRecord[] = [];
-  const result = await runToolLoop({
-    endpoint,
-    model,
-    initialTurns: turns,
-    tools,
-    ctx: { persona, conversationId: convId },
-    signal,
-    thinking: thinkingOptsFromEndpoint(endpoint, {
-      effort,
-      disable: economy === true,
-    }),
-    callbacks: {
-      onTextDelta: (d) => onDelta?.(d, assistantMessageId),
-      onThinkingDelta: (d) => onThinking?.(d, assistantMessageId),
-      onToolCallResolved: async (call) => {
-        liveToolCalls.push(call);
-        // Persist incrementally so chips show before next round finishes.
-        await db.messages.update(assistantMessageId, {
-          toolCalls: [...liveToolCalls],
-        });
-      },
-    },
+  const conversationRow = convId ? await db.conversations.get(convId) : undefined;
+  const viaSubscription = shouldSendViaSubscription({
+    conversation: conversationRow,
+    economy: economy === true,
   });
+  const result = viaSubscription
+    ? await runSubscriptionStream({
+        model: conversationRow?.chatgptModel || model,
+        turns,
+        signal,
+        onDelta: (d) => onDelta?.(d, assistantMessageId),
+        onThinking: (d) => onThinking?.(d, assistantMessageId),
+      })
+    : await runToolLoop({
+        endpoint,
+        model,
+        initialTurns: turns,
+        tools,
+        ctx: { persona, conversationId: convId },
+        signal,
+        thinking: thinkingOptsFromEndpoint(endpoint, {
+          effort,
+          disable: economy === true,
+        }),
+        callbacks: {
+          onTextDelta: (d) => onDelta?.(d, assistantMessageId),
+          onThinkingDelta: (d) => onThinking?.(d, assistantMessageId),
+          onToolCallResolved: async (call) => {
+            liveToolCalls.push(call);
+            // Persist incrementally so chips show before next round finishes.
+            await db.messages.update(assistantMessageId, {
+              toolCalls: [...liveToolCalls],
+            });
+          },
+        },
+      });
 
   const finalStatus: Message['status'] = result.errored ? 'error' : 'done';
 
@@ -981,7 +1010,9 @@ async function streamAssistant(args: {
         conversationId: convId,
         assistantMessageId,
         dispatch: {
-          account: settings.workshopEndpointId || endpoint.id,
+          account:
+            settings.workshopEndpointId ||
+            (viaSubscription ? settings.defaultEndpointId || endpoint.id : endpoint.id),
           model: workerModel,
         },
       });
@@ -1031,6 +1062,52 @@ async function streamAssistant(args: {
       console.warn('[clwd] injection receipt failed:', e);
     }
   }
+}
+
+async function runSubscriptionStream(args: {
+  model: string;
+  turns: ChatTurn[];
+  signal?: AbortSignal;
+  onDelta?: (delta: string) => void;
+  onThinking?: (delta: string) => void;
+}): Promise<ToolLoopResult> {
+  let text = '';
+  let thinking = '';
+  let usage: ToolLoopResult['usage'];
+  let errored = false;
+  let errorMessage: string | undefined;
+  try {
+    for await (const evt of streamChatGptResponses({
+      model: args.model,
+      messages: args.turns,
+      signal: args.signal,
+    })) {
+      if (evt.type === 'delta' && evt.delta) {
+        text += evt.delta;
+        args.onDelta?.(evt.delta);
+      } else if (evt.type === 'thinking_delta' && evt.thinkingDelta) {
+        thinking += evt.thinkingDelta;
+        args.onThinking?.(evt.thinkingDelta);
+      } else if (evt.type === 'error') {
+        errored = true;
+        errorMessage = evt.errorMessage;
+        break;
+      } else if (evt.type === 'done') {
+        usage = evt.usage;
+      }
+    }
+  } catch (err) {
+    errored = true;
+    errorMessage = err instanceof Error ? err.message : String(err);
+  }
+  return {
+    text,
+    thinking,
+    toolCalls: [],
+    usage,
+    errored,
+    errorMessage,
+  };
 }
 
 /** Walk parent-chain from a message id to root, returning ordered messages (root first). */

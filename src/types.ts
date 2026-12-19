@@ -188,6 +188,14 @@ export interface Conversation {
   /** default endpoint+model for new turns in this conversation. */
   defaultEndpointId?: string;
   defaultModel?: string;
+  /**
+   * Per-conversation chat origin. Missing / `api` keeps the original
+   * endpoint. `chatgpt-subscription` is opt-in and never inherited by
+   * new conversations or background jobs.
+   */
+  chatSource?: 'api' | 'chatgpt-subscription';
+  /** Model slug from the signed-in ChatGPT plan catalog. */
+  chatgptModel?: string;
   /** persona/system prompt key (v0.5+). */
   personaId?: string;
   /** When set, this conversation is a group: every persona in the list

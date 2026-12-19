@@ -38,7 +38,8 @@
     "test:billing-shimmer": "node --experimental-strip-types --test scripts/test-billing-shimmer.mjs",
     "test:dictionary": "node --experimental-strip-types --test scripts/test-dictionary.mjs",
     "test:mobi": "node --experimental-strip-types --test scripts/test-mobi.mjs",
-    "test:pdf-scan": "node --experimental-strip-types --test scripts/test-pdf-scan.mjs"
+    "test:pdf-scan": "node --experimental-strip-types --test scripts/test-pdf-scan.mjs",
+    "test:chatgpt-subscription": "node --experimental-strip-types --test scripts/test-chatgpt-subscription.mjs"
   },
   "dependencies": {
     "@capacitor/app": "8.1.0",
