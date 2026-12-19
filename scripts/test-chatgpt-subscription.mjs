@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runSubscriptionToolLoop } from '../src/lib/chatgpt-subscription/tool-loop.ts';
 import {
   conversationChatSource,
   conversationUsesSubscription,
@@ -411,3 +412,36 @@ test('successful memory tool writes still skip background extraction', () => {
   assert.match(extract, /extractorEndpointId/);
   assert.doesNotMatch(extract, /chatgpt-subscription/);
 });
+
+for (const ending of ['text', 'unexpected tool', 'empty']) {
+  test('after six tool rounds: ' + ending, async () => {
+    let requests = 0;
+    let executions = 0;
+    const tool = { def: { name: 'remember' }, handler: async () => ++executions };
+    const result = await runSubscriptionToolLoop({
+      model: 'test', initialTurns: [], ctx: {}, tools: [tool],
+      lookupTool: () => tool,
+      async *stream({ tools, messages }) {
+        requests++;
+        if (requests === 7) {
+          assert.deepEqual(tools, []);
+          assert.equal(messages.at(-1).content, '6');
+          if (ending === 'text') yield { type: 'delta', delta: '记好了' };
+          if (ending !== 'unexpected tool') {
+            yield { type: 'done' };
+            return;
+          }
+        }
+        const id = String(requests);
+        yield { type: 'tool_call_start', toolCallStart: { id, name: 'remember' } };
+        yield { type: 'tool_call_end', toolCallEnd: { id } };
+        yield { type: 'done' };
+      },
+    });
+    assert.equal(requests, 7);
+    assert.equal(executions, 6);
+    assert.equal(result.toolCalls.length, 6);
+    assert.equal(result.errored, ending !== 'text');
+    assert.equal(result.text, ending === 'text' ? '记好了' : '');
+  });
+}

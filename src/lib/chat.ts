@@ -25,7 +25,7 @@ import {
   formatPinnedFactsBlock,
   extractAndStoreFacts,
 } from './memory';
-import { availableTools, type Tool } from './tools';
+import { availableTools, findTool, type Tool } from './tools';
 import { runToolLoop } from './tools/loop';
 import { buildGroupTurns, groupAwarenessSnippet } from './group';
 import { formatStatusBlock } from './behavior';
@@ -52,10 +52,9 @@ import {
   snapshotConversationRoute,
 } from './chatgpt-subscription/source';
 import { subscriptionAttachmentError } from './chatgpt-subscription/attachments';
-import {
-  runSubscriptionToolLoop,
-  subscriptionMemoryTools,
-} from './chatgpt-subscription/tool-loop';
+import { runSubscriptionToolLoop } from './chatgpt-subscription/tool-loop';
+import { subscriptionMemoryTools } from './chatgpt-subscription/memory-tools';
+import { streamChatGptResponses } from '../api/chatgpt-responses';
 
 /**
  * Capability description injected as a stable system turn so the model
@@ -988,6 +987,8 @@ async function streamAssistant(args: {
   const memoryTools = viaSubscription ? subscriptionMemoryTools(tools) : tools;
   const result = viaSubscription
     ? await runSubscriptionToolLoop({
+        stream: streamChatGptResponses,
+        lookupTool: findTool,
         model,
         initialTurns: turns,
         tools: memoryTools,

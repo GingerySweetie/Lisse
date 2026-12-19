@@ -1,16 +1,17 @@
-import { streamChatGptResponses } from '../../api/chatgpt-responses';
+import type { streamChatGptResponses } from '../../api/chatgpt-responses';
 import type { ChatTurn } from '../../api/types';
 import type { ToolCallRecord } from '../../types';
-import { findTool, type Tool, type ToolContext } from '../tools';
+import type { findTool, Tool, ToolContext } from '../tools';
 import type { ToolLoopCallbacks, ToolLoopResult } from '../tools/loop';
 
-export { subscriptionMemoryTools } from './memory-tools';
 
 /**
  * Subscription tool loop. Reuses the existing local tool handlers so a
  * successful remember/update/forget still suppresses background extraction.
  */
 export async function runSubscriptionToolLoop(args: {
+  stream: typeof streamChatGptResponses;
+  lookupTool: typeof findTool;
   model: string;
   initialTurns: ChatTurn[];
   tools: Tool[];
@@ -36,18 +37,19 @@ export async function runSubscriptionToolLoop(args: {
   let errorMessage: string | undefined;
   const toolCalls: ToolCallRecord[] = [];
 
-  outer: for (let round = 0; round < maxRounds; round++) {
+  outer: for (let round = 0; round <= maxRounds; round++) {
+    const finalReplyOnly = round === maxRounds;
     let sawToolCall = false;
     let roundText = '';
     const active: Record<string, { name: string; argsBuf: string }> = {};
     const completed: { id: string; name: string; input: unknown }[] = [];
 
     try {
-      for await (const evt of streamChatGptResponses({
+      for await (const evt of args.stream({
         model,
         messages: continuation,
         signal,
-        tools: tools.map((t) => t.def),
+        tools: finalReplyOnly ? [] : tools.map((t) => t.def),
       })) {
         if (evt.type === 'delta' && evt.delta) {
           text += evt.delta;
@@ -57,6 +59,11 @@ export async function runSubscriptionToolLoop(args: {
           thinkingAcc += evt.thinkingDelta;
           callbacks?.onThinkingDelta?.(evt.thinkingDelta);
         } else if (evt.type === 'tool_call_start' && evt.toolCallStart) {
+          if (finalReplyOnly) {
+            errored = true;
+            errorMessage = '已达到工具调用上限，未能生成最终回复。';
+            break outer;
+          }
           sawToolCall = true;
           active[evt.toolCallStart.id] = {
             name: evt.toolCallStart.name,
@@ -94,13 +101,24 @@ export async function runSubscriptionToolLoop(args: {
       break;
     }
 
-    if (!sawToolCall || completed.length === 0) break;
+    if (!sawToolCall) {
+      if (finalReplyOnly && !roundText.trim()) {
+        errored = true;
+        errorMessage = '工具调用已结束，但没有收到最终回复。';
+      }
+      break;
+    }
+    if (completed.length === 0) {
+      errored = true;
+      errorMessage = '工具调用未完成。';
+      break;
+    }
 
     const toolResultTurns: ChatTurn[] = [];
     for (const call of completed) {
       const tool =
-        findTool(tools, call.name) ??
-        findTool(tools, call.name.split('.').pop() ?? call.name);
+        args.lookupTool(tools, call.name) ??
+        args.lookupTool(tools, call.name.split('.').pop() ?? call.name);
       let result: unknown;
       let error: string | undefined;
       if (!tool) {
