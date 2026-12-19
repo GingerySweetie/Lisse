@@ -15,6 +15,36 @@ export function endChatStream(): void {
   activeStreams = Math.max(0, activeStreams - 1);
 }
 
+/**
+ * Send, edit, and regenerate share one AbortController ref and one stream UI.
+ * A newer request replaces the ref before the previous `await` settles, and
+ * abort is often swallowed by the tool loop, so the old call still runs its
+ * success path and `finally`.
+ */
+export function isCurrentChatStream(
+  controller: AbortController,
+  abortRef: { readonly current: AbortController | null },
+): boolean {
+  return abortRef.current === controller;
+}
+
+/**
+ * Every started request drops its own stream count.
+ * Only the request that still owns `abortRef` may clear the shared streaming
+ * UI and the stop button's controller.
+ */
+export function finishChatStreamTurn(args: {
+  controller: AbortController;
+  abortRef: { current: AbortController | null };
+  resetUi: () => void;
+}): void {
+  endChatStream();
+  if (isCurrentChatStream(args.controller, args.abortRef)) {
+    args.resetUi();
+    args.abortRef.current = null;
+  }
+}
+
 export function hasActiveChatStream(): boolean {
   return activeStreams > 0;
 }
