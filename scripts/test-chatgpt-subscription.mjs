@@ -9,7 +9,9 @@ import {
   conversationUsesSubscription,
   freezeTurnRoute,
   shouldSendViaSubscription,
+  snapshotConversationRoute,
 } from '../src/lib/chatgpt-subscription/source.ts';
+import { createStreamInbox } from '../src/lib/chatgpt-subscription/stream-guard.ts';
 import {
   assertOfficialBody,
   buildChatGptResponsesBody,
@@ -340,9 +342,61 @@ test('cancel is scoped by streamId and disconnects the native connection', () =>
   assert.match(plugin, /ConcurrentHashMap<String, ChatGptResponsesClient\.StreamSession>/);
   assert.match(plugin, /streams\[streamId\]\?\.cancel\(\)/);
   assert.doesNotMatch(plugin, /streamCancel/);
-  assert.match(client, /connection\.get\(\)\?\.disconnect\(\)/);
+  assert.match(client, /conn\?\.disconnect\(\)/);
   assert.match(js, /cancelResponseStream\(\{ streamId \}\)/);
   assert.match(js, /finishCancelled/);
+  assert.match(js, /void run/);
+  assert.match(client, /inputStream\?\.close\(\)/);
+});
+
+test('click-time snapshot keeps source and model after the conversation switches', () => {
+  const live = {
+    id: 'c1',
+    chatSource: 'chatgpt-subscription',
+    chatgptModel: 'gpt-6.1-sol',
+  };
+  const snapshot = snapshotConversationRoute(live);
+  live.chatSource = 'api';
+  live.chatgptModel = 'other';
+  const route = freezeTurnRoute({
+    conversation: snapshot,
+    endpoint: { id: 'ep-api' },
+    model: snapshot.chatgptModel,
+  });
+  const body = buildChatGptResponsesBody(route.model, [
+    { role: 'user', content: 'hi' },
+  ]);
+  assert.equal(route.viaSubscription, true);
+  assert.equal(route.endpointId, 'chatgpt-subscription');
+  assert.equal(route.model, 'gpt-6.1-sol');
+  assert.equal(body.model, route.model);
+});
+
+test('subscription failure stays on the subscription path', () => {
+  const chat = readFileSync(new URL('../src/lib/chat.ts', import.meta.url), 'utf8');
+  assert.match(chat, /runSubscriptionToolLoop/);
+  assert.doesNotMatch(
+    chat,
+    /viaSubscription[\s\S]{0,400}runToolLoop/,
+  );
+  assert.equal(shouldAutoRetrySubscriptionFailure(), false);
+});
+
+test('stop then send next ignores the cancelled stream late events', () => {
+  const first = createStreamInbox('stream-a');
+  assert.equal(first.push({ streamId: 'stream-a', kind: 'event' }), true);
+  first.finish();
+  assert.equal(first.push({ streamId: 'stream-a', kind: 'cancelled' }), false);
+  assert.equal(first.push({ streamId: 'stream-a', kind: 'event' }), false);
+
+  const second = createStreamInbox('stream-b');
+  assert.equal(second.push({ streamId: 'stream-a', kind: 'event' }), false);
+  assert.equal(second.push({ streamId: 'stream-a', kind: 'done' }), false);
+  assert.equal(second.push({ streamId: 'stream-b', kind: 'event' }), true);
+  assert.deepEqual(
+    second.accepted().map((evt) => evt.streamId),
+    ['stream-b'],
+  );
 });
 
 test('successful memory tool writes still skip background extraction', () => {

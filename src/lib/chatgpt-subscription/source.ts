@@ -47,6 +47,17 @@ export interface FrozenTurnRoute {
  * Capture source / model / endpoint once at the start of a turn.
  * Later UI switches must not change the in-flight request or message tags.
  */
+export function snapshotConversationRoute<T extends Pick<Conversation, 'chatSource' | 'chatgptModel'>>(
+  conversation: T | null | undefined,
+): T | undefined {
+  if (!conversation) return undefined;
+  return {
+    ...conversation,
+    chatSource: conversation.chatSource,
+    chatgptModel: conversation.chatgptModel,
+  };
+}
+
 export function freezeTurnRoute(opts: {
   conversation: Pick<Conversation, 'chatSource' | 'chatgptModel'> | null | undefined;
   endpoint: { id: string };

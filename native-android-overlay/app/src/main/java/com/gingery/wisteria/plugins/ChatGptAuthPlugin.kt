@@ -242,6 +242,7 @@ class ChatGptAuthPlugin : Plugin() {
             return
         }
         streams[streamId]?.cancel()
+        emitStream(streamId, "cancelled", JSONObject())
         call.resolve()
     }
 

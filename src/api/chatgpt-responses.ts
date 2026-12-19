@@ -3,6 +3,7 @@ import {
   buildChatGptResponsesBody,
   createResponsesEventMapper,
 } from '../lib/chatgpt-subscription/request';
+import { shouldAcceptStreamEvent } from '../lib/chatgpt-subscription/stream-guard';
 import type { ChatRequest, ChatStreamEvent } from './types';
 
 let streamSeq = 0;
@@ -41,7 +42,9 @@ export async function* streamChatGptResponses(
   };
 
   const handle = await ChatGptAuth.addListener('chatgptStream', (evt) => {
-    if (evt.streamId !== streamId) return;
+    if (!shouldAcceptStreamEvent({ activeStreamId: streamId, event: evt, finished })) {
+      return;
+    }
     if (evt.kind === 'event') {
       const mapped = mapEvent(evt.payload ?? {});
       if (mapped.delta) queue.push({ type: 'delta', delta: mapped.delta });
@@ -130,6 +133,8 @@ export async function* streamChatGptResponses(
     await handle.remove();
     if (req.signal?.aborted) {
       void ChatGptAuth.cancelResponseStream({ streamId });
+      void run;
+      return;
     }
     await run;
   }

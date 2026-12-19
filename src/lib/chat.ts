@@ -47,7 +47,10 @@ import { formatLastWeekDiaryBlock } from './weekly-diary';
 import { trimHistoryForContext } from './history-window';
 import { assertChatMessageSize, formatStorageError } from './storage-guards';
 import { afterkiss } from './afterkiss';
-import { freezeTurnRoute } from './chatgpt-subscription/source';
+import {
+  freezeTurnRoute,
+  snapshotConversationRoute,
+} from './chatgpt-subscription/source';
 import { subscriptionAttachmentError } from './chatgpt-subscription/attachments';
 import {
   runSubscriptionToolLoop,
@@ -197,8 +200,9 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
   const now = Date.now();
   const isNudge = userText.trimStart().startsWith('[nudge]');
   const lean = economy === true || isNudge;
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
   const route = freezeTurnRoute({
-    conversation,
+    conversation: conversationSnapshot,
     endpoint,
     model,
     economy: lean,
@@ -402,7 +406,12 @@ export async function editUserMessage(opts: {
     throw new Error(formatStorageError(err), { cause: err });
   }
   const now = Date.now();
-  const route = freezeTurnRoute({ conversation, endpoint, model });
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
+  const route = freezeTurnRoute({
+    conversation: conversationSnapshot,
+    endpoint,
+    model,
+  });
 
   const newUser: Message = {
     id: newId(),
@@ -510,7 +519,12 @@ export async function regenerateAssistant(opts: {
     throw new Error('regenerateAssistant: must be called on an assistant message');
   }
   const now = Date.now();
-  const route = freezeTurnRoute({ conversation, endpoint, model });
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
+  const route = freezeTurnRoute({
+    conversation: conversationSnapshot,
+    endpoint,
+    model,
+  });
 
   const newAssistant: Message = {
     id: newId(),
@@ -1177,7 +1191,12 @@ export async function letPersonaSpeak(opts: {
   const branch = await getActiveBranch(conversation);
   const parentId = branch.at(-1)?.id ?? null;
   const now = Date.now();
-  const route = freezeTurnRoute({ conversation, endpoint, model });
+  const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
+  const route = freezeTurnRoute({
+    conversation: conversationSnapshot,
+    endpoint,
+    model,
+  });
 
   const newAssistant: Message = {
     id: newId(),

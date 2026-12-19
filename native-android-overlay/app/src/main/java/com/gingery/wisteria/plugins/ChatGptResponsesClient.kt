@@ -58,8 +58,13 @@ class ChatGptResponsesClient {
 
         fun cancel() {
             cancelled.set(true)
+            val conn = connection.get()
             try {
-                connection.get()?.disconnect()
+                conn?.inputStream?.close()
+            } catch (_: Exception) {
+            }
+            try {
+                conn?.disconnect()
             } catch (_: Exception) {
             }
         }

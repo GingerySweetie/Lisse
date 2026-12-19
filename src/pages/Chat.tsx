@@ -28,6 +28,7 @@ import {
   chatSourceLabel,
   conversationChatSource,
   conversationUsesSubscription,
+  snapshotConversationRoute,
   type ConversationChatSource,
 } from '../lib/chatgpt-subscription/source';
 import PersonaPicker from '../components/PersonaPicker';
@@ -454,20 +455,6 @@ function ChatContent({ conversation, globalRipple }: {
     return styles?.find((s) => s.id === styleId);
   }
 
-  function selectedEndpoint() {
-    if (usingSubscription) {
-      return (
-        endpoints?.find((e) => e.id === endpointId) ??
-        SUBSCRIPTION_PLACEHOLDER_ENDPOINT
-      );
-    }
-    return endpoints?.find((e) => e.id === endpointId);
-  }
-
-  function activeSendModel() {
-    return usingSubscription ? chatgptModel : model;
-  }
-
   /** Other personas in the group (excluding the current responder). */
   function groupOthers() {
     const ids = conversation?.personaIds ?? [];
@@ -502,9 +489,11 @@ function ChatContent({ conversation, globalRipple }: {
     attachments: Attachment[],
     opts?: { deepThink?: boolean },
   ) {
-    const sendModel = activeSendModel();
-    if (usingSubscription) {
-      if (!conversation) return;
+    const clickConversation = snapshotConversationRoute(conversation);
+    const clickUsingSubscription = conversationUsesSubscription(clickConversation);
+    const sendModel = clickUsingSubscription ? chatgptModel : model;
+    if (clickUsingSubscription) {
+      if (!clickConversation) return;
       if (!sendModel) {
         alert('请先选择 ChatGPT 订阅模型');
         return;
@@ -526,10 +515,13 @@ function ChatContent({ conversation, globalRipple }: {
     } else if (!endpointId || !model) {
       return;
     }
-    const ep = selectedEndpoint();
+    const ep = clickUsingSubscription
+      ? (endpoints?.find((e) => e.id === endpointId) ??
+        SUBSCRIPTION_PLACEHOLDER_ENDPOINT)
+      : endpoints?.find((e) => e.id === endpointId);
     if (!ep) return;
 
-    let conv: Conversation | undefined = conversation;
+    let conv: Conversation | undefined = clickConversation;
     if (!conv) {
       conv = await createConversation({
         endpointId: ep.id,
@@ -573,10 +565,12 @@ function ChatContent({ conversation, globalRipple }: {
           conversation?.id === conv.id && branch.length > 0 ? branch : undefined,
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta, stripClwdTaskTags);
         },
         onThinking: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
@@ -627,7 +621,7 @@ function ChatContent({ conversation, globalRipple }: {
         }
       }
 
-      if (!usingSubscription) {
+      if (!clickUsingSubscription) {
         await saveSettings({
           defaultEndpointId: ep.id,
           defaultModel: model,
@@ -642,10 +636,12 @@ function ChatContent({ conversation, globalRipple }: {
       const { formatStorageError } = await import('../lib/storage-guards');
       alert(formatStorageError(e));
     } finally {
-      endChatStream();
-      streamUi.reset();
-      // Only clear abortRef if it still points to OUR controller — handleEdit
-      // may have already installed a new controller while we were awaiting.
+      // A later send may already own the composer. The cancelled turn must
+      // not clear the new reply's streaming state.
+      if (abortRef.current === controller || abortRef.current === null) {
+        endChatStream();
+        streamUi.reset();
+      }
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -720,12 +716,17 @@ function ChatContent({ conversation, globalRipple }: {
   }
 
   async function handleEdit(message: Message, newText: string) {
-    const sendModel = activeSendModel();
-    if (!conversation || !sendModel) {
+    const clickConversation = snapshotConversationRoute(conversation);
+    const clickUsingSubscription = conversationUsesSubscription(clickConversation);
+    const sendModel = clickUsingSubscription ? chatgptModel : model;
+    if (!clickConversation || !sendModel) {
       console.warn('[edit] 缺少 endpoint / model, 跳过');
       return;
     }
-    const ep = selectedEndpoint();
+    const ep = clickUsingSubscription
+      ? (endpoints?.find((e) => e.id === endpointId) ??
+        SUBSCRIPTION_PLACEHOLDER_ENDPOINT)
+      : endpoints?.find((e) => e.id === endpointId);
     if (!ep) {
       console.warn('[edit] selectedEndpoint() 返回空, 跳过');
       return;
@@ -738,7 +739,7 @@ function ChatContent({ conversation, globalRipple }: {
     const clawd = trackClawd(selectedPersona()?.id);
     try {
       await editUserMessage({
-        conversation,
+        conversation: clickConversation,
         message,
         newText,
         endpoint: ep,
@@ -748,10 +749,12 @@ function ChatContent({ conversation, globalRipple }: {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
@@ -766,16 +769,25 @@ function ChatContent({ conversation, globalRipple }: {
       // 避免「保存并重发」点完没动静.
       console.error('[edit] 重发失败:', e);
     } finally {
-      endChatStream();
-      streamUi.reset();
-      abortRef.current = null;
+      if (abortRef.current === controller || abortRef.current === null) {
+        endChatStream();
+        streamUi.reset();
+      }
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
     }
   }
 
   async function handleRegenerate(message: Message) {
-    const sendModel = activeSendModel();
-    if (!conversation || !sendModel) return;
-    const ep = selectedEndpoint();
+    const clickConversation = snapshotConversationRoute(conversation);
+    const clickUsingSubscription = conversationUsesSubscription(clickConversation);
+    const sendModel = clickUsingSubscription ? chatgptModel : model;
+    if (!clickConversation || !sendModel) return;
+    const ep = clickUsingSubscription
+      ? (endpoints?.find((e) => e.id === endpointId) ??
+        SUBSCRIPTION_PLACEHOLDER_ENDPOINT)
+      : endpoints?.find((e) => e.id === endpointId);
     if (!ep) return;
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -785,7 +797,7 @@ function ChatContent({ conversation, globalRipple }: {
     const clawd = trackClawd(selectedPersona()?.id);
     try {
       await regenerateAssistant({
-        conversation,
+        conversation: clickConversation,
         message,
         endpoint: ep,
         model: sendModel,
@@ -794,10 +806,12 @@ function ChatContent({ conversation, globalRipple }: {
         groupOthers: groupOthers(),
         signal: controller.signal,
         onDelta: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.delta(delta);
           streamUi.appendText(assistantId, delta);
         },
         onThinking: (delta, assistantId) => {
+          if (controller.signal.aborted) return;
           clawd.thinking();
           streamUi.appendThinking(assistantId, delta);
         },
@@ -808,8 +822,10 @@ function ChatContent({ conversation, globalRipple }: {
       if (!controller.signal.aborted) emitClawd({ type: 'stream-error' });
       console.error('[regenerate] 重生成失败:', e);
     } finally {
-      endChatStream();
-      streamUi.reset();
+      if (abortRef.current === controller || abortRef.current === null) {
+        endChatStream();
+        streamUi.reset();
+      }
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
