@@ -83,6 +83,12 @@ function runs(
   return bands;
 }
 
+/** Subdivide just the selected two-letter range, in the reader's order. */
+export function thirdLetterBands(keys: string[], parent: ThicknessBand): ThicknessBand[] {
+  if (parent.title || !/^[A-Z][A-Z0-9]$/.test(parent.label)) return [];
+  return runs(keys, parent.start, parent.count, key => significantPrefix(key, 3));
+}
+
 function shortHead(key: string): string {
   return [...key.trim()].slice(0, 6).join('');
 }
