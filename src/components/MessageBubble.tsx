@@ -723,7 +723,7 @@ function ToyIntensityMark({
 
 function ToolCallChips({ calls }: { calls: ToolCallRecord[] }) {
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div className="flex min-w-0 max-w-full flex-wrap gap-1.5">
       {calls.map((c) => (
         <ToolCallChip key={c.id} call={c} />
       ))}
@@ -813,22 +813,22 @@ function ToolCallChip({ call }: { call: ToolCallRecord }) {
   })();
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 max-w-full flex-col gap-1">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition ${
+        className={`flex min-w-0 max-w-full items-start gap-1.5 rounded-xl text-left border px-2.5 py-1 text-[11px] transition ${
           call.error
             ? 'border-rose-200 bg-rose-50 text-rose-500'
             : 'border-lavender-200/70 bg-white/60 text-ink-500 hover:bg-white'
         }`}
       >
-        <span>{icon}</span>
-        <span className="truncate">{label}</span>
+        <span className="shrink-0">{icon}</span>
+        <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{label}</span>
         {open ? (
-          <ChevronUp size={11} className="opacity-60" />
+          <ChevronUp size={11} className="mt-0.5 shrink-0 opacity-60" />
         ) : (
-          <ChevronDown size={11} className="opacity-60" />
+          <ChevronDown size={11} className="mt-0.5 shrink-0 opacity-60" />
         )}
       </button>
       {open && (
