@@ -6,6 +6,7 @@ import type {
   Message,
   Persona,
 } from '../../types';
+import { insertNovelFacts } from './store';
 import { newId } from '../id';
 import { streamChat } from '../../api';
 import { embed } from '../../api/embedding';
@@ -69,8 +70,8 @@ export async function extractAndStoreFacts(args: {
       createdAt: now + i,
       updatedAt: now + i,
     }));
-    await db.memoryFacts.bulkAdd(rows);
-    return { added: rows.length };
+    const results = await insertNovelFacts(rows);
+    return { added: results.filter(r => r.added).length };
   } catch (err) {
     return {
       added: 0,

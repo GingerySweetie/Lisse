@@ -770,6 +770,7 @@ function ToolCallChip({ call }: { call: ToolCallRecord }) {
     if (isRemember) {
       const text = (call.input as { text?: string })?.text;
       const updated = !!(call.result as { updated?: boolean } | undefined)?.updated;
+      if (!updated && (call.result as { added?: boolean; id?: string })?.added === false && (call.result as { id?: string })?.id) return '已有相同记忆';
       if (updated) return text ? `更新记忆：${text}` : '更新记忆';
       return text ? `记住：${text}` : '记住';
     }
