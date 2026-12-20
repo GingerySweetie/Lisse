@@ -508,7 +508,7 @@ export interface Book {
   title: string;
   author?: string;
   content: string;
-  format: 'txt' | 'md' | 'dict';
+  format: 'txt' | 'md' | 'dict' | 'pdf';
   /** Which container produced a dictionary book. */
   dictSource?: 'mdx' | 'stardict' | 'mobi' | 'prc';
   /** Cached length of content in characters, for progress / scrubber. */
