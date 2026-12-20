@@ -9,7 +9,7 @@ export interface NewBookInput {
   title: string;
   author?: string;
   content: string;
-  format?: 'txt' | 'md' | 'dict';
+  format?: Book['format'];
   /** Dictionary headword count. `totalChars` stores this instead of content length. */
   entryCount?: number;
   dictSource?: Book['dictSource'];
@@ -34,7 +34,7 @@ export async function createBook(input: NewBookInput): Promise<Book> {
     content: input.content,
     format,
     dictSource: input.dictSource,
-    totalChars: format === 'dict' ? (input.entryCount ?? 0) : input.content.length,
+    totalChars: (format === 'dict' || format === 'pdf') ? (input.entryCount ?? 0) : input.content.length,
     lastPosition: 0,
     toc: input.toc ?? extractToc(input.content, format),
     createdAt: now,
@@ -298,13 +298,29 @@ export async function updateBookmarkNote(
   await db.bookmarks.update(id, { note: note.trim() || undefined });
 }
 
+export async function createPdfBook(file: File, title: string, author: string) {
+  const { openOriginalPdf } = await import('./pdf');
+  const url = URL.createObjectURL(file);
+  try {
+    const task = await openOriginalPdf(url);
+    try {
+      const { numPages } = await task.promise;
+      return await db.transaction('rw', db.books, db.pdfFiles, async () => {
+        const book = await createBook({ title, author, content: '', format: 'pdf', entryCount: numPages, toc: [] });
+        await db.pdfFiles.add({ bookId: book.id, file });
+        return book;
+      });
+    } finally { await task.destroy(); }
+  } finally { URL.revokeObjectURL(url); }
+}
+
 export async function deleteBook(id: string): Promise<void> {
   const book = await db.books.get(id);
   if (!book) return;
   dropSession(id);
   await db.transaction(
     'rw',
-    [db.books, db.conversations, db.messages, db.bookmarks, db.dictionaries],
+    [db.books, db.conversations, db.messages, db.bookmarks, db.dictionaries, db.pdfFiles],
     async () => {
       // Delete the linked conversation (if any) along with the book.
       if (book.conversationId) {
@@ -312,6 +328,7 @@ export async function deleteBook(id: string): Promise<void> {
         await db.conversations.delete(book.conversationId);
       }
       await db.bookmarks.where({ bookId: id }).delete();
+      await db.pdfFiles.delete(id);
       await db.dictionaries.delete(id);
       await db.books.delete(id);
     },
