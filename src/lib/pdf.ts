@@ -47,6 +47,19 @@ export interface ParsePdfOptions {
   lang?: ScanLang;
 }
 
+async function pdfLibrary() {
+  const pdfjsLib = await import('pdfjs-dist');
+  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+    'pdfjs-dist/build/pdf.worker.mjs',
+    import.meta.url,
+  ).href;
+  return pdfjsLib;
+}
+
+export async function openOriginalPdf(url: string) {
+  return (await pdfLibrary()).getDocument({ url });
+}
+
 export async function parsePdf(file: File, options: ParsePdfOptions = {}): Promise<ParsedPdf> {
   const report = (phase: string, pct: number) => {
     options.onProgress?.({ phase, pct: Math.max(0, Math.min(100, Math.round(pct))) });
@@ -54,11 +67,7 @@ export async function parsePdf(file: File, options: ParsePdfOptions = {}): Promi
   throwIfAborted(options.signal);
   report('正在打开 PDF', 2);
 
-  const pdfjsLib = await import('pdfjs-dist');
-  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.mjs',
-    import.meta.url,
-  ).href;
+  const pdfjsLib = await pdfLibrary();
 
   const arrayBuffer = await file.arrayBuffer();
   throwIfAborted(options.signal);
@@ -139,8 +148,7 @@ export async function parsePdf(file: File, options: ParsePdfOptions = {}): Promi
     });
     const content = assemblePdfText(mergeOcrPages(embedded, recognized.texts));
     if (!content.trim()) {
-      const extra = recognized.warnings.length ? `（${recognized.warnings.join('')}）` : '';
-      throw new Error(`${PDF_OCR_EMPTY}${extra}`);
+      throw new Error(PDF_OCR_EMPTY);
     }
     report('识别完成', 100);
     return {

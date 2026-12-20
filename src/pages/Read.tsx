@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import BookmarkTocPanel from '../components/BookmarkTocPanel';
+import PdfReader from '../components/PdfReader';
 import DictionaryReader from '../components/DictionaryReader';
 import { db, getSettings, saveSettings } from '../db';
 import {
@@ -387,6 +388,7 @@ export default function ReadPage() {
     );
   }
 
+  if (book.format === 'pdf') return <PdfReader key={book.id} book={book} />;
   if (book.format === 'dict') {
     return <DictionaryReader key={book.id} book={book} />;
   }

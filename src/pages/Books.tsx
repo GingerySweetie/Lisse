@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../db';
-import { createBook, deleteBook } from '../lib/books';
+import { createPdfBook, createBook, deleteBook } from '../lib/books';
 import { relativeTime } from '../lib/format';
 import { dictSourceLabel, type ParsedDict } from '../lib/dict/types';
 import {
@@ -149,7 +149,7 @@ export default function BooksPage() {
                     </div>
                     <div className="text-xs font-light text-ink-500">
                       {b.author ? `${b.author} · ` : ''}
-                      {b.format === 'dict' ? (
+                      {b.format === 'pdf' ? `PDF · ${b.totalChars} 页` : b.format === 'dict' ? (
                         <>
                           词典 · {dictSourceLabel(b.dictSource)} ·{' '}
                           {fmtThousands(b.totalChars)} 条 ·{' '}
@@ -213,6 +213,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   >(undefined);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [originalPdf, setOriginalPdf] = useState<File | null>(null);
   const lastPdf = useRef<File | null>(null);
   const importedContent = useRef<string | null>(null);
   const navigate = useNavigate();
@@ -251,6 +252,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
         },
       });
       if (ctrl.signal.aborted) return;
+      setOriginalPdf(null);
       setContent(parsed.content);
       importedContent.current = parsed.content;
       setFormat(parsed.format);
@@ -274,6 +276,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     setParseError('');
     setOcrNote('');
     setImportFacts([]);
+    setOriginalPdf(null);
     lastPdf.current = null;
     importedContent.current = null;
     if (files.length === 0) return;
@@ -402,7 +405,11 @@ function BookEditor({ onClose }: { onClose: () => void }) {
       return;
     }
     if (name.endsWith('.pdf') || file.type === 'application/pdf') {
-      await importPdf(file, ocrLang);
+      setOriginalPdf(file);
+      lastPdf.current = file;
+      setContent('');
+      if (!title) setTitle(file.name.replace(/\.pdf$/i, ''));
+
       return;
     }
     const text = await file.text();
@@ -415,6 +422,17 @@ function BookEditor({ onClose }: { onClose: () => void }) {
   }
 
   async function handleSave() {
+    if (originalPdf) {
+      setParsing(true);
+      try {
+        const book = await createPdfBook(originalPdf, title || originalPdf.name, author);
+        onClose();
+        navigate(`/read/${book.id}`);
+      } catch (err) {
+        setParseError(err instanceof Error ? err.message : String(err));
+      } finally { setParsing(false); }
+      return;
+    }
     if (dicts.length > 0) {
       if (dicts.length === 1 && !title.trim()) {
         alert('标题不能空');
@@ -576,7 +594,7 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                     if (!isScanLang(next)) return;
                     setOcrLang(next);
                     const pending = lastPdf.current;
-                    if (!pending) return;
+                    if (!pending || originalPdf) return;
                     if (
                       importedContent.current != null &&
                       content !== importedContent.current
@@ -623,7 +641,13 @@ function BookEditor({ onClose }: { onClose: () => void }) {
                   ))}
                 </div>
               )}
-              {dicts.length > 0 ? (
+              {originalPdf ? (
+                <div className="text-sm text-ink-700">
+                  原版 PDF · {originalPdf.name}
+                  <button type="button" disabled={parsing} className="ml-2 underline"
+                    onClick={() => void importPdf(originalPdf, ocrLang)}>转成文字阅读</button>
+                </div>
+              ) : dicts.length > 0 ? (
                 <div className="mt-1 rounded-lg bg-lavender-50 px-3 py-2 text-xs leading-relaxed text-ink-500">
                   <p>
                     {dicts.length > 1 ? '这些会' : '这本会'}
