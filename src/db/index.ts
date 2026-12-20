@@ -47,6 +47,7 @@ class LisseDB extends Dexie {
   memoryFacts!: EntityTable<MemoryFact, 'id'>;
   writingStyles!: EntityTable<WritingStyle, 'id'>;
   books!: EntityTable<Book, 'id'>;
+  pdfFiles!: EntityTable<{ bookId: string; file: Blob }, 'bookId'>;
   dictionaries!: EntityTable<DictionaryAsset, 'bookId'>;
   bills!: EntityTable<Bill, 'id'>;
   bookmarks!: EntityTable<Bookmark, 'id'>;
@@ -557,6 +558,7 @@ class LisseDB extends Dexie {
     this.version(25).stores({
       dictionaries: 'bookId',
     });
+    this.version(26).stores({ pdfFiles: 'bookId' });
 
     this.on('populate', async (tx) => {
       const personas = tx.table('personas');
