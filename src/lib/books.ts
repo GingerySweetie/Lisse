@@ -299,19 +299,11 @@ export async function updateBookmarkNote(
 }
 
 export async function createPdfBook(file: File, title: string, author: string) {
-  const { openOriginalPdf } = await import('./pdf');
-  const url = URL.createObjectURL(file);
-  try {
-    const task = await openOriginalPdf(url);
-    try {
-      const { numPages } = await task.promise;
-      return await db.transaction('rw', db.books, db.pdfFiles, async () => {
-        const book = await createBook({ title, author, content: '', format: 'pdf', entryCount: numPages, toc: [] });
-        await db.pdfFiles.add({ bookId: book.id, file });
-        return book;
-      });
-    } finally { await task.destroy(); }
-  } finally { URL.revokeObjectURL(url); }
+  return db.transaction('rw', db.books, db.pdfFiles, async () => {
+    const book = await createBook({ title, author, content: '', format: 'pdf', toc: [] });
+    await db.pdfFiles.add({ bookId: book.id, file });
+    return book;
+  });
 }
 
 export async function deleteBook(id: string): Promise<void> {
