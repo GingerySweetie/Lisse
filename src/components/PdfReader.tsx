@@ -23,7 +23,9 @@ export default function PdfReader({ book }: { book: Book }) {
       task = await openOriginalPdf(url);
       if (!active) { await task.destroy(); return; }
       const doc = await task.promise;
-      if (active) setPdf(doc);
+      if (!active) return;
+      setPdf(doc);
+      await db.books.where('id').equals(book.id).modify({ totalChars: doc.numPages });
     }
     void open().catch(err => { if (active) setError(String(err)); });
     return () => { active = false; void task?.destroy(); if (url) URL.revokeObjectURL(url); };
@@ -59,7 +61,7 @@ export default function PdfReader({ book }: { book: Book }) {
     <div ref={host} className="min-h-0 flex-1 overflow-auto" />
     <nav aria-label="PDF 翻页" className="flex items-center justify-around p-3">
       <button disabled={!pdf || page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
-      <span>{page} / {book.totalChars}</span>
+      <span>{page} / {pdf?.numPages ?? '…'}</span>
       <button disabled={!pdf || page >= pdf.numPages} onClick={() => setPage(page + 1)}>下一页</button>
     </nav>
   </div>;
