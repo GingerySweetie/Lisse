@@ -48,16 +48,16 @@ export interface ParsePdfOptions {
 }
 
 async function pdfLibrary() {
-  const pdfjsLib = await import('pdfjs-dist');
+  const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
   pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.mjs',
+    'pdfjs-dist/legacy/build/pdf.worker.mjs',
     import.meta.url,
   ).href;
   return pdfjsLib;
 }
 
 export async function openOriginalPdf(data: ArrayBuffer) {
-  return (await pdfLibrary()).getDocument({ data });
+  return (await pdfLibrary()).getDocument({ data, useWorkerFetch: false });
 }
 
 export async function parsePdf(file: File, options: ParsePdfOptions = {}): Promise<ParsedPdf> {
