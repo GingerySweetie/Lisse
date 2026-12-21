@@ -284,15 +284,15 @@ function ProactiveNudgeSettings() {
         <span className="text-sm text-ink-900">启用主动消息</span>
       </label>
 
-      <div className="mt-4 grid gap-3 md:grid-cols-2">
-        <label className="flex flex-col gap-1 text-sm md:col-span-2">
+      <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+        <label className="flex min-w-0 flex-col gap-1 text-sm md:col-span-2">
           <span className="text-xs font-medium text-ink-500">
             目标对话（留空 = 自动选最近对话）
           </span>
           <select
             value={cfg.conversationId}
             onChange={(e) => update({ conversationId: e.target.value })}
-            className="rounded-lg border border-lavender-200 bg-white px-3 py-2 focus:border-lavender-300"
+            className="w-full min-w-0 max-w-full rounded-lg border border-lavender-200 bg-white px-3 py-2 focus:border-lavender-300"
           >
             <option value="">自动（最近对话）</option>
             {conversations?.map((c) => (
@@ -303,7 +303,7 @@ function ProactiveNudgeSettings() {
           </select>
         </label>
 
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex min-w-0 flex-col gap-1 text-sm">
           <span className="text-xs font-medium text-ink-500">
             最短静默（分钟）
           </span>
@@ -315,11 +315,11 @@ function ProactiveNudgeSettings() {
             onChange={(e) =>
               update({ intervalMin: Math.max(1, Number(e.target.value) || 300) })
             }
-            className="rounded-lg border border-lavender-200 bg-white px-3 py-2 focus:border-lavender-300"
+            className="w-full min-w-0 max-w-full rounded-lg border border-lavender-200 bg-white px-3 py-2 focus:border-lavender-300"
           />
         </label>
 
-        <label className="flex flex-col gap-1 text-sm">
+        <label className="flex min-w-0 flex-col gap-1 text-sm">
           <span className="text-xs font-medium text-ink-500">
             最长随机间隔（分钟，≥ 最短）
           </span>
@@ -336,14 +336,14 @@ function ProactiveNudgeSettings() {
                 ),
               })
             }
-            className="rounded-lg border border-lavender-200 bg-white px-3 py-2 focus:border-lavender-300"
+            className="w-full min-w-0 max-w-full rounded-lg border border-lavender-200 bg-white px-3 py-2 focus:border-lavender-300"
           />
           <span className="text-[11px] font-light text-ink-500">
             与最短相同 = 固定间隔；大于最短 = 在两者之间随机。默认 300 分钟（5 小时）。
           </span>
         </label>
 
-        <label className="flex flex-col gap-1 text-sm md:col-span-2">
+        <label className="flex min-w-0 flex-col gap-1 text-sm md:col-span-2">
           <span className="text-xs font-medium text-ink-500">
             注入文案（到点后以 [nudge] … 发出）
           </span>
@@ -352,7 +352,7 @@ function ProactiveNudgeSettings() {
             onChange={(e) => update({ message: e.target.value })}
             rows={3}
             placeholder="已经有一段时间没说话了，可以自然地来找我说话。"
-            className="resize-y rounded-lg border border-lavender-200 bg-white px-3 py-2 text-sm focus:border-lavender-300"
+            className="w-full min-w-0 max-w-full resize-y rounded-lg border border-lavender-200 bg-white px-3 py-2 text-sm focus:border-lavender-300"
           />
           <span className="text-[11px] font-light text-ink-500">
             这段话不是直接发给你的——它是注入进对话的用户消息，模型会以这段话为起点生成回复。

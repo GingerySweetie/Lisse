@@ -36,7 +36,6 @@ export default function PdfReader({ book }: { book: Book }) {
     if (!el || !pdf) return;
     let active = true;
     let task: RenderTask | undefined;
-    let observer: ResizeObserver | undefined;
     let detach = () => {};
     const canvas = document.createElement('canvas');
     async function draw(doc: PDFDocumentProxy, container: HTMLDivElement) {
@@ -53,13 +52,10 @@ export default function PdfReader({ book }: { book: Book }) {
       container.replaceChildren(canvas);
       let zoom = 1;
       function size() {
-        const width = Math.min(container.clientWidth, container.clientHeight * base.width / base.height) * zoom;
-        canvas.style.width = width + 'px';
-        canvas.style.height = width * base.height / base.width + 'px';
+        canvas.style.width = 'min(' + (100 * zoom) + 'cqw, ' + (100 * zoom * base.width / base.height) + 'cqh)';
+        canvas.style.height = 'auto';
       }
       size();
-      observer = new ResizeObserver(size);
-      observer.observe(container);
       container.scrollTo(0, 0);
       let distance = 0;
       let lastX = 0;
@@ -96,13 +92,13 @@ export default function PdfReader({ book }: { book: Book }) {
       if (active) await updateReadingPosition(book.id, page - 1);
     }
     void draw(pdf, el).catch(err => { if (active) setError(String(err)); });
-    return () => { active = false; task?.cancel(); observer?.disconnect(); detach(); canvas.remove(); };
+    return () => { active = false; task?.cancel(); detach(); canvas.remove(); };
   }, [book.id, pdf, page]);
 
   return <div className="flex h-full flex-col">
     <header className="flex items-center gap-3 p-3"><Link to="/books" className="shrink-0 whitespace-nowrap">‹ 书架</Link><span className="truncate">{book.title}</span></header>
     {error && <p role="alert" className="p-3">{error}</p>}
-    <div ref={host} className="flex min-h-0 min-w-0 flex-1 touch-none overflow-auto bg-neutral-300" />
+    <div ref={host} style={{ containerType: 'size' }} className="flex min-h-0 min-w-0 flex-1 touch-none overflow-auto bg-neutral-300" />
     <nav aria-label="PDF 翻页" className="flex items-center justify-around p-3">
       <button disabled={!pdf || page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
       <span>{page} / {pdf?.numPages ?? '…'}</span>
