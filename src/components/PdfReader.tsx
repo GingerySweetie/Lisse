@@ -13,14 +13,14 @@ export default function PdfReader({ book }: { book: Book }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let active = true;
-    let url = '';
     let task: PDFDocumentLoadingTask | undefined;
     async function open() {
       const record = await db.pdfFiles.get(book.id);
       if (!active) return;
       if (!record) throw new Error('找不到这本书的 PDF 原文件。');
-      url = URL.createObjectURL(record.file);
-      task = await openOriginalPdf(url);
+      const data = await record.file.arrayBuffer();
+      if (!active) return;
+      task = await openOriginalPdf(data);
       if (!active) { await task.destroy(); return; }
       const doc = await task.promise;
       if (!active) return;
@@ -28,7 +28,7 @@ export default function PdfReader({ book }: { book: Book }) {
       await db.books.where('id').equals(book.id).modify({ totalChars: doc.numPages });
     }
     void open().catch(err => { if (active) setError(String(err)); });
-    return () => { active = false; void task?.destroy(); if (url) URL.revokeObjectURL(url); };
+    return () => { active = false; void task?.destroy(); };
   }, [book.id]);
 
   useEffect(() => {
@@ -56,7 +56,7 @@ export default function PdfReader({ book }: { book: Book }) {
   }, [book.id, pdf, page]);
 
   return <div className="flex h-full flex-col">
-    <header className="flex items-center gap-3 p-3"><Link to="/books">‹ 书架</Link><span className="truncate">{book.title}</span></header>
+    <header className="flex items-center gap-3 p-3"><Link to="/books" className="shrink-0 whitespace-nowrap">‹ 书架</Link><span className="truncate">{book.title}</span></header>
     {error && <p role="alert" className="p-3">{error}</p>}
     <div ref={host} className="min-h-0 flex-1 overflow-auto" />
     <nav aria-label="PDF 翻页" className="flex items-center justify-around p-3">
