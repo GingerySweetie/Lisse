@@ -149,7 +149,7 @@ export default function BooksPage() {
                     </div>
                     <div className="text-xs font-light text-ink-500">
                       {b.author ? `${b.author} · ` : ''}
-                      {b.format === 'pdf' ? `PDF · ${b.totalChars} 页` : b.format === 'dict' ? (
+                      {b.format === 'pdf' ? (b.totalChars ? `PDF · ${b.totalChars} 页` : 'PDF 原版') : b.format === 'dict' ? (
                         <>
                           词典 · {dictSourceLabel(b.dictSource)} ·{' '}
                           {fmtThousands(b.totalChars)} 条 ·{' '}
@@ -271,6 +271,18 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     }
   }
 
+  function isPdf(file: File) {
+    return /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
+  }
+
+  function selectOriginalPdf(file: File) {
+    setDicts([]);
+    setOriginalPdf(file);
+    lastPdf.current = file;
+    setContent('');
+    if (!title) setTitle(file.name.replace(/\.pdf$/i, ''));
+  }
+
   async function handleFiles(files: File[]) {
     abortRef.current?.abort();
     setParseError('');
@@ -280,6 +292,10 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     lastPdf.current = null;
     importedContent.current = null;
     if (files.length === 0) return;
+    if (files.length === 1 && isPdf(files[0]!)) {
+      selectOriginalPdf(files[0]!);
+      return;
+    }
     const palm: File[] = [];
     const rest: File[] = [];
     for (const file of files) {
@@ -404,12 +420,8 @@ function BookEditor({ onClose }: { onClose: () => void }) {
       }
       return;
     }
-    if (name.endsWith('.pdf') || file.type === 'application/pdf') {
-      setOriginalPdf(file);
-      lastPdf.current = file;
-      setContent('');
-      if (!title) setTitle(file.name.replace(/\.pdf$/i, ''));
-
+    if (isPdf(file)) {
+      selectOriginalPdf(file);
       return;
     }
     const text = await file.text();
@@ -425,9 +437,8 @@ function BookEditor({ onClose }: { onClose: () => void }) {
     if (originalPdf) {
       setParsing(true);
       try {
-        const book = await createPdfBook(originalPdf, title || originalPdf.name, author);
+        await createPdfBook(originalPdf, title || originalPdf.name, author);
         onClose();
-        navigate(`/read/${book.id}`);
       } catch (err) {
         setParseError(err instanceof Error ? err.message : String(err));
       } finally { setParsing(false); }
