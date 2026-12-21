@@ -56,8 +56,8 @@ async function pdfLibrary() {
   return pdfjsLib;
 }
 
-export async function openOriginalPdf(url: string) {
-  return (await pdfLibrary()).getDocument({ url });
+export async function openOriginalPdf(data: ArrayBuffer) {
+  return (await pdfLibrary()).getDocument({ data });
 }
 
 export async function parsePdf(file: File, options: ParsePdfOptions = {}): Promise<ParsedPdf> {
