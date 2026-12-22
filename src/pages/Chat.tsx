@@ -25,8 +25,6 @@ import ChatGptAuth, { isChatGptAuthAvailable } from '../lib/native/chatgpt-auth'
 import {
   API_CHAT_SOURCE,
   CHATGPT_SUBSCRIPTION_SOURCE,
-  chatSourceLabel,
-  conversationChatSource,
   conversationUsesSubscription,
   snapshotConversationRoute,
   type ConversationChatSource,
@@ -1023,20 +1021,6 @@ function ChatContent({ conversation, globalRipple }: {
               新聊天
             </span>
           )}
-          <span
-            style={{
-              visibility: ripple ? 'hidden' : 'visible',
-              fontSize: 11,
-              letterSpacing: '0.04em',
-              color: skin
-                ? skin.tu
-                : ripple
-                  ? 'rgba(96, 110, 124, 0.75)'
-                  : 'hsla(268, 20%, 40%, 0.8)',
-            }}
-          >
-            {chatSourceLabel(conversationChatSource(conversation))}
-          </span>
         </header>
 
         {/* Wallpaper applies only to this body (date sep + message stream).
@@ -1163,7 +1147,6 @@ function ChatContent({ conversation, globalRipple }: {
               : hasNoEndpoints || !endpointId || !model
           }
           hideMoodTags={ripple}
-          ripple={ripple}
         />
       </div>
 

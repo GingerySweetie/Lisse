@@ -1416,7 +1416,7 @@
 .wis-chat-page.has-skin .wis-composer-field {
   border-color: var(--skin-bd);
   color: var(--skin-tu);
-  background: color-mix(in srgb, var(--skin-sl) 70%, transparent);
+  background: transparent;
 }
 .wis-chat-page.has-skin .wis-composer-field::placeholder {
   color: var(--skin-tm);
@@ -1795,8 +1795,10 @@
   flex: 1;
   min-width: 0;
   background: transparent;
-  border: 1px solid hsla(270, 22%, 80%, 0.22);
-  border-radius: 14px;
+  border: 0;
+  border-bottom: 1px solid hsla(270, 22%, 80%, 0.22);
+  border-radius: 0;
+  scrollbar-width: none;
   padding: 9px 14px;
   color: hsla(270, 25%, 25%, 0.95);
   font-size: 13.5px;
@@ -1808,6 +1810,7 @@
   max-height: 200px;
   line-height: 1.6;
 }
+.wis-composer-field::-webkit-scrollbar { display: none; }
 .wis-composer-field::placeholder {
   color: hsla(270, 16%, 55%, 0.45);
 }
@@ -1827,6 +1830,10 @@
   flex-shrink: 0;
   color: hsla(268, 28%, 42%, 0.6);
   transition: background var(--t-mid) var(--ease), color var(--t-mid) var(--ease);
+}
+.wis-composer-row .wis-send-btn:not(.is-stop) {
+  border: 0;
+  background: transparent !important;
 }
 .wis-send-btn:hover { background: hsla(270, 42%, 70%, 0.25); color: hsla(268, 38%, 40%, 0.9); }
 .wis-send-btn.is-stop { background: transparent; border-color: hsla(0, 40%, 70%, 0.3); color: hsla(0, 50%, 45%, 0.75); }
