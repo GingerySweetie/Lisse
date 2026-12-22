@@ -382,7 +382,7 @@ export default function ChatInput({
                   aria-expanded={attachMenuOpen}
                   aria-haspopup="menu"
                 >
-                  <Mail size={34} strokeWidth={1.1} />
+                  <Mail size={24} strokeWidth={1} />
                 </button>
                 {attachMenuOpen && (
                   <div
@@ -446,7 +446,7 @@ export default function ChatInput({
               className="wis-send-btn"
               aria-label="发送"
             >
-              <Send size={34} strokeWidth={1.1} />
+              <Send size={24} strokeWidth={1} />
             </button>
           )}
         </div>
