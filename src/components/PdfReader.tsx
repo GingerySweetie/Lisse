@@ -64,6 +64,7 @@ export default function PdfReader({ book }: { book: Book }) {
   const [lastDictId, setLastDictId] = useState<string | null>(null);
   const [pageTextful, setPageTextful] = useState(false);
   const host = useRef<HTMLDivElement>(null);
+  const [searchTarget, setSearchTarget] = useState<PdfSearchHit | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const lastTouchAt = useRef(0);
   const uiRef = useRef({
@@ -136,6 +137,7 @@ export default function PdfReader({ book }: { book: Book }) {
     if (!el || !pdf) return;
     let active = true;
     let task: RenderTask | undefined;
+    let layerSize: ResizeObserver | undefined;
     let detach = () => {};
     const canvas = document.createElement('canvas');
     async function draw(doc: PDFDocumentProxy, container: HTMLDivElement) {
@@ -166,7 +168,7 @@ export default function PdfReader({ book }: { book: Book }) {
       size();
       container.scrollTo(panRef.current.left, panRef.current.top);
 
-      const displayScale = Math.max(0.2, (container.clientWidth * zoom) / base.width);
+      const displayScale = 1;
       const textViewport = sheetPage.getViewport({ scale: displayScale });
       textLayer.style.setProperty('--total-scale-factor', String(displayScale));
       const pdfjs = await loadPdfjs();
@@ -181,7 +183,58 @@ export default function PdfReader({ book }: { book: Book }) {
       await layer.render();
       if (!active) return;
 
+      // Keep a fixed PDF coordinate space and scale it with the actual sheet.
+      textLayer.style.width = textViewport.width + 'px';
+      textLayer.style.height = textViewport.height + 'px';
+      function fitTextLayer() {
+        textLayer.style.transform = 'scale(' + sheet.getBoundingClientRect().width / textViewport.width + ')';
+      }
+      fitTextLayer();
+      layerSize = new ResizeObserver(fitTextLayer);
+      layerSize.observe(sheet);
+      if (searchTarget?.page === page) {
+        // Match the whitespace normalization used when indexing PDF text items.
+        const full = layer.textContentItemsStr.join(' ');
+        const start = full.search(/\S/);
+        let offset = 0;
+        const locations: number[] = [];
+        for (let i = Math.max(0, start); i < full.length; i++) {
+          locations.push(i);
+          if (/[ \t]/.test(full[i]!)) while (/[ \t]/.test(full[i + 1] ?? 'x')) i++;
+        }
+        const first = locations[searchTarget.index];
+        const last = locations[searchTarget.index + searchTarget.length - 1];
+        if (first !== undefined && last !== undefined) {
+          const bounds = sheet.getBoundingClientRect();
+          let firstRect: DOMRect | undefined;
+          for (const span of layer.textDivs) {
+            const node = span.firstChild;
+            const length = span.textContent?.length ?? 0;
+            if (node instanceof Text && offset <= last && offset + length > first) {
+              const range = document.createRange();
+              range.setStart(node, Math.max(0, first - offset));
+              range.setEnd(node, Math.min(length, last - offset + 1));
+              const rect = range.getBoundingClientRect();
+              firstRect ??= rect;
+              const mark = document.createElement('div');
+              mark.style.cssText = 'position:absolute;pointer-events:none;background:#ffd45a80';
+              mark.style.left = (rect.left - bounds.left) / bounds.width * 100 + '%';
+              mark.style.top = (rect.top - bounds.top) / bounds.height * 100 + '%';
+              mark.style.width = rect.width / bounds.width * 100 + '%';
+              mark.style.height = rect.height / bounds.height * 100 + '%';
+              sheet.append(mark);
+            }
+            offset += length + 1;
+          }
+          if (firstRect) {
+            const box = container.getBoundingClientRect();
+            container.scrollLeft += firstRect.left - box.left - box.width / 2;
+            container.scrollTop += firstRect.top - box.top - box.height / 2;
+          }
+        }
+      }
       const links = await readLinks(doc, sheetPage, textViewport);
+      if (!active) return;
       paintOverlay(overlay, sheet, annotations ?? [], page, links);
 
       let distance = 0;
@@ -201,7 +254,7 @@ export default function PdfReader({ book }: { book: Book }) {
         if (e.type === 'touchend' || e.type === 'touchcancel') {
           window.clearTimeout(pressTimer);
           const end = e.changedTouches[0];
-          if (end && e.touches.length === 0) {
+          if (e.type === 'touchend' && end && e.touches.length === 0) {
             handleRelease({
               clientX: end.clientX,
               clientY: end.clientY,
@@ -323,12 +376,14 @@ export default function PdfReader({ book }: { book: Book }) {
     return () => {
       active = false;
       task?.cancel();
+      layerSize?.disconnect();
       detach();
     };
-  }, [book.id, pdf, page, annotations, chromeHidden]);
+  }, [book.id, pdf, page, annotations, chromeHidden, searchTarget]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('input,textarea,select,button,[role="dialog"]'))) return;
       if (e.key === 'ArrowLeft') turn(-1, true);
       if (e.key === 'ArrowRight') turn(1, true);
     }
@@ -337,15 +392,20 @@ export default function PdfReader({ book }: { book: Book }) {
   });
 
   useEffect(() => {
-    let stop = () => {};
-    void (async () => {
-      await setReaderVolumeKeys(volumeKeys);
-      stop = await listenReaderVolumeKeys((direction) => {
+    if (!volumeKeys) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    void listenReaderVolumeKeys((direction) => {
+      if (!active) return;
         turn(direction === 'up' ? -1 : 1, true);
-      });
-    })();
+    }).then(remove => {
+      if (!active) { remove(); return; }
+      stop = remove;
+      void setReaderVolumeKeys(true);
+    });
     return () => {
-      stop();
+      active = false;
+      stop?.();
       void setReaderVolumeKeys(false);
     };
   }, [volumeKeys, pdf, page]);
@@ -511,7 +571,7 @@ export default function PdfReader({ book }: { book: Book }) {
   }
 
   async function runSearch() {
-    if (!pdf) return;
+    if (!pdf || !searchQuery.trim()) return;
     searchAbort.current?.abort();
     const ctrl = new AbortController();
     searchAbort.current = ctrl;
@@ -524,7 +584,8 @@ export default function PdfReader({ book }: { book: Book }) {
       for (let i = 1; i <= pdf.numPages; i++) {
         if (ctrl.signal.aborted) return;
         const text = await readPdfPageText(pdf, i);
-        if (pageHasTextLayer(text)) anyText = true;
+        if (ctrl.signal.aborted) return;
+        if (text.trim()) anyText = true;
         hits.push(...searchPdfPageText(text, searchQuery, i));
         if (i % 2 === 0) setSearchHits([...hits]);
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -533,6 +594,8 @@ export default function PdfReader({ book }: { book: Book }) {
       setSearchHits(hits);
       if (!anyText) setSearchNotice('这份 PDF 没有文字层，没法搜索。');
       else if (hits.length === 0) setSearchNotice('没有找到匹配的文字。');
+    } catch (err) {
+      if (!ctrl.signal.aborted) setSearchNotice('搜索中断：' + String(err));
     } finally {
       if (searchAbort.current === ctrl) setSearching(false);
     }
@@ -682,6 +745,7 @@ export default function PdfReader({ book }: { book: Book }) {
           onPick={(key) => {
             const hit = searchHits[Number(key)];
             if (!hit) return;
+            setSearchTarget(hit);
             goToPage(hit.page, 'search');
             setSearchOpen(false);
           }}
@@ -706,7 +770,6 @@ export default function PdfReader({ book }: { book: Book }) {
           label="跳到页码"
           max={pdf.numPages}
           progress={progress}
-          onProgress={(value) => goToPage(Math.round(value * (pdf.numPages - 1)) + 1, 'manual')}
           onSubmit={(raw) => {
             const next = Number(raw);
             if (Number.isFinite(next)) goToPage(next, 'manual');
@@ -789,7 +852,7 @@ async function readLinks(
     if (typeof annot.url === 'string') link.url = annot.url;
     if (annot.dest) {
       const dest = typeof annot.dest === 'string' ? await doc.getDestination(annot.dest) : annot.dest;
-      if (Array.isArray(dest) && dest[0]) {
+      if (Array.isArray(dest) && dest[0] != null) {
         try {
           const index = typeof dest[0] === 'number' ? dest[0] : await doc.getPageIndex(dest[0]);
           link.page = index + 1;
