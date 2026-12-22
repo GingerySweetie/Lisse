@@ -39,6 +39,7 @@
     "test:dictionary": "node --experimental-strip-types --test scripts/test-dictionary.mjs",
     "test:mobi": "node --experimental-strip-types --test scripts/test-mobi.mjs",
     "test:pdf-scan": "node --experimental-strip-types --test scripts/test-pdf-scan.mjs",
+    "test:reader": "node --experimental-strip-types --test scripts/test-reader.mjs",
     "test:chatgpt-subscription": "node --experimental-strip-types --test scripts/test-chatgpt-subscription.mjs"
   },
   "dependencies": {

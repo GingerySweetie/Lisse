@@ -20,6 +20,7 @@ export default function Layout() {
   const location = useLocation();
   /** Consult room is fully immersive — no sidebar / clawd chrome. */
   const isConsult = location.pathname.startsWith('/consult');
+  const isReader = location.pathname.startsWith('/read');
 
   const settings = useLiveQuery(() => getSettings(), [], null);
   const ripple = settings?.visualSkin === 'ripple';
@@ -74,7 +75,7 @@ export default function Layout() {
   // Disabled inside consult (immersive room).
   const swipeRef = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => {
-    if (isConsult) return;
+    if (isConsult || isReader) return;
     const EDGE_PX = 24;
     const SWIPE_PX = 60;
     function onStart(e: TouchEvent) {
@@ -104,7 +105,7 @@ export default function Layout() {
       window.removeEventListener('touchstart', onStart);
       window.removeEventListener('touchend', onEnd);
     };
-  }, [isConsult]);
+  }, [isConsult, isReader]);
 
   return (
     <div className="flex h-full w-full overflow-hidden">

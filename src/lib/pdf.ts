@@ -60,6 +60,10 @@ export async function openOriginalPdf(data: ArrayBuffer) {
   return (await pdfLibrary()).getDocument({ data, useWorkerFetch: false });
 }
 
+export async function loadPdfjs() {
+  return pdfLibrary();
+}
+
 export async function parsePdf(file: File, options: ParsePdfOptions = {}): Promise<ParsedPdf> {
   const report = (phase: string, pct: number) => {
     options.onProgress?.({ phase, pct: Math.max(0, Math.min(100, Math.round(pct))) });

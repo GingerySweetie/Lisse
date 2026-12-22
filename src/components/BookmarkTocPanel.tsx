@@ -7,6 +7,7 @@ import {
   addBookmark,
   deleteBookmark,
   ensureToc,
+  updateBookmarkName,
   updateBookmarkNote,
 } from '../lib/books';
 import { relativeTime } from '../lib/format';
@@ -21,6 +22,7 @@ interface Props {
   currentSnippet: string;
   onClose: () => void;
   onJump: (position: number) => void;
+  emptyToc?: string;
 }
 
 /**
@@ -35,6 +37,7 @@ export default function BookmarkTocPanel({
   currentSnippet,
   onClose,
   onJump,
+  emptyToc,
 }: Props) {
   const [tab, setTab] = useState<'toc' | 'marks'>('toc');
   const [toc, setToc] = useState<TocEntry[]>(book.toc ?? []);
@@ -100,6 +103,7 @@ export default function BookmarkTocPanel({
             <TocList
               toc={toc}
               currentPosition={currentPosition}
+              emptyToc={emptyToc}
               onJump={(p) => {
                 onJump(p);
                 onClose();
@@ -135,17 +139,18 @@ export default function BookmarkTocPanel({
 function TocList({
   toc,
   currentPosition,
+  emptyToc,
   onJump,
 }: {
   toc: TocEntry[];
   currentPosition: number;
+  emptyToc?: string;
   onJump: (p: number) => void;
 }) {
   if (toc.length === 0) {
     return (
       <div className="rose-empty">
-        这本书没有可识别的章节标题。Markdown 用 `# 标题` 标章；
-        TXT 用 "第X章 / 第X节" 起行。
+        {emptyToc ?? '这本书没有目录，仍可手动跳页。'}
       </div>
     );
   }
@@ -209,6 +214,8 @@ function BookmarkRow({
 }) {
   const [editingNote, setEditingNote] = useState(false);
   const [draft, setDraft] = useState(bm.note ?? '');
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(bm.name ?? '');
 
   async function saveNote() {
     await updateBookmarkNote(bm.id, draft);
@@ -222,9 +229,39 @@ function BookmarkRow({
         className="rose-mark-main"
         onClick={() => onJump(bm.position)}
       >
-        <div className="rose-mark-snippet">「{bm.snippet}」</div>
+        <div className="rose-mark-snippet">{bm.name ? bm.name : `「${bm.snippet}」`}</div>
+        {bm.name && <div className="rose-mark-meta">「{bm.snippet}」</div>}
         <div className="rose-mark-meta">{relativeTime(bm.createdAt)}</div>
       </button>
+      {editingName ? (
+        <div className="rose-mark-note-edit">
+          <input
+            autoFocus
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            placeholder="给书签起个名字……"
+            onBlur={() => {
+              void updateBookmarkName(bm.id, nameDraft);
+              setEditingName(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                void updateBookmarkName(bm.id, nameDraft);
+                setEditingName(false);
+              }
+              if (e.key === 'Escape') setEditingName(false);
+            }}
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="rose-mark-note"
+          onClick={() => setEditingName(true)}
+        >
+          {bm.name || '+ 命名'}
+        </button>
+      )}
       {editingNote ? (
         <div className="rose-mark-note-edit">
           <input

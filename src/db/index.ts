@@ -4,6 +4,7 @@ import type {
   ArtifactCollection,
   Bill,
   Book,
+  BookAnnotation,
   Bookmark,
   DictionaryAsset,
   CirclePost,
@@ -51,6 +52,7 @@ class LisseDB extends Dexie {
   dictionaries!: EntityTable<DictionaryAsset, 'bookId'>;
   bills!: EntityTable<Bill, 'id'>;
   bookmarks!: EntityTable<Bookmark, 'id'>;
+  bookAnnotations!: EntityTable<BookAnnotation, 'id'>;
   periodEntries!: EntityTable<PeriodEntry, 'id'>;
   weightEntries!: EntityTable<WeightEntry, 'id'>;
   mcpServers!: EntityTable<McpServer, 'id'>;
@@ -559,6 +561,11 @@ class LisseDB extends Dexie {
       dictionaries: 'bookId',
     });
     this.version(26).stores({ pdfFiles: 'bookId' });
+
+    // v27: in-book underlines, notes, and scanned-page pins.
+    this.version(27).stores({
+      bookAnnotations: 'id, bookId, position, createdAt, [bookId+position]',
+    });
 
     this.on('populate', async (tx) => {
       const personas = tx.table('personas');
