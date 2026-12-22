@@ -1791,12 +1791,38 @@
   align-items: flex-end;
   gap: 8px;
 }
-.wis-composer-field {
+.wis-writing-line {
+  position: relative;
   flex: 1;
+  min-width: 0;
+  color: var(--skin-ac, #907ba8);
+}
+.wis-ink {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  /* Bridge the row gap and meet the nib 2px into the send button. */
+  width: calc(100% + 10px);
+  max-width: none;
+  pointer-events: none;
+  opacity: .72;
+}
+.wis-writing-line:focus-within .wis-ink { opacity: 1; }
+.wis-composer-row .wis-send-btn { position: relative; }
+.wis-fountain-pen {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  max-width: none;
+}
+.wis-composer-field {
+  display: block;
+  width: 100%;
   min-width: 0;
   background: transparent;
   border: 0;
-  border-bottom: 1px solid hsla(270, 22%, 80%, 0.22);
+
   border-radius: 0;
   scrollbar-width: none;
   padding: 9px 14px;

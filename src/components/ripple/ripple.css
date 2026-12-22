@@ -304,7 +304,18 @@
   color: rgba(70, 84, 98, 0.88);
 }
 
+.wis-chat-page.skin-ripple .wis-composer-wrap {
+  /* 8px top padding + 8px of the single-line field above the desk. */
+  background: linear-gradient(transparent 16px, #c3cfdb 16px);
+  --pen-gold: #af8537;
+  --pen-grip: #9677ba;
+  --pen-barrel: #438f90;
+  --letter-ink: #438f90;
+}
+.wis-chat-page.skin-ripple .wis-writing-line { color: #53769b; }
+.wis-chat-page.skin-ripple .wis-send-btn:disabled:not(.is-stop) { opacity: .72; }
 .wis-chat-page.skin-ripple .wis-user-bubble {
+  border-radius: 5px;
   /* Override inline conversation accent only for Ripple bubbles. */
   background: rgba(187, 211, 206, 0.47) !important;
   backdrop-filter: blur(0.2px);

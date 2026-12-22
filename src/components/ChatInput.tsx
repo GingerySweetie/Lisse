@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, Image as ImageIcon, Mail, Paperclip, Square, X } from 'lucide-react';
+import { FileText, Image as ImageIcon, Paperclip, Square, X } from 'lucide-react';
 import type { Attachment } from '../types';
 import {
   attachmentDataUrl,
@@ -65,7 +65,7 @@ export default function ChatInput({
   onAbort,
   busy = false,
   disabled = false,
-  placeholder = '写点什么……',
+  placeholder = '',
   supportsImages = true,
   hideMoodTags = false,
 }: Props) {
@@ -382,7 +382,12 @@ export default function ChatInput({
                   aria-expanded={attachMenuOpen}
                   aria-haspopup="menu"
                 >
-                  <Mail size={24} strokeWidth={1} />
+                  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"
+                    fill="none" stroke="currentColor" strokeWidth=".8" strokeLinejoin="round">
+                    <path d="M2 11v11h20V11l-2-1.6M4 9.4 2 11l8 5h4l8-5M6 6l6-4 6 4M2 22l8-6m4 0 8 6" />
+                    <path d="M4 12.25V6h16v6.25" />
+                    <path d="M7 9h10m-10 2.5h8" stroke="var(--letter-ink, currentColor)" />
+                  </svg>
                 </button>
                 {attachMenuOpen && (
                   <div
@@ -418,17 +423,25 @@ export default function ChatInput({
               </div>
             </>
           )}
-          <textarea
-            ref={taRef}
-            value={value}
-            onChange={handleInput}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            placeholder={disabled ? '请先去设置里配一个 endpoint 喵' : placeholder}
-            disabled={disabled}
-            rows={1}
-            className="wis-composer-field"
-          />
+          <div className="wis-writing-line">
+            <textarea
+              ref={taRef}
+              value={value}
+              onChange={handleInput}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              aria-label="消息输入框"
+              placeholder={disabled ? '请先去设置里配一个 endpoint 喵' : placeholder}
+              disabled={disabled}
+              rows={1}
+              className="wis-composer-field"
+            />
+            <svg className="wis-ink" aria-hidden="true" viewBox="0 0 320 4" preserveAspectRatio="none">
+              <path fill="none" stroke="currentColor" strokeWidth=".72"
+                d="M0 2 Q25 1.45 47 2 T95 2 Q122 1.5 159 2 T220 2 Q249 1.6 270 2 T305 2 L320 2" />
+              <path fill="currentColor" d="M307 2Q317 1.9 320 1v2Q317 2.1 307 2" />
+            </svg>
+          </div>
           {busy ? (
             <button
               type="button"
@@ -446,17 +459,16 @@ export default function ChatInput({
               className="wis-send-btn"
               aria-label="发送"
             >
-              <svg
-                width="24" height="24" viewBox="0 0 24 24"
-                fill="none" stroke="currentColor" strokeWidth={1}
-                strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-              >
-                <g transform="translate(2.5 21.5) rotate(-45)">
-                  <path d="M0 0 6-3 9-2v4L6 3Z" />
-                  <path d="M0 0h4" />
-                  <circle cx="4.7" cy="0" r=".7" />
-                  <path d="M9-2.4h2v4.8H9zM11-2l13-.35a2.35 2.35 0 0 1 0 4.7L11 2" />
-                  <path d="M16-2.1v4.2M23-.4h-5" />
+              <svg className="wis-fountain-pen" width="36" height="44" viewBox="0 0 36 44"
+                fill="none" strokeWidth=".85" strokeLinejoin="round" aria-hidden="true">
+                <g transform="translate(2 42) rotate(-50)">
+                  <path stroke="var(--pen-gold, currentColor)"
+                    d="M0 0Q3-1 4.5-2.2L10-1.45v2.9l-5.5.75Q3 1 0 0Zm0 0h4.5" />
+                  <circle cx="5" r=".45" stroke="var(--pen-gold, currentColor)" />
+                  <path stroke="var(--pen-grip, currentColor)"
+                    d="M10-2l7-.55v5L10 2ZM45-2.2h1.7q1.3 0 1.3 2.2t-1.3 2.2H45Z" />
+                  <path stroke="var(--pen-barrel, currentColor)" d="M18-2.6l26 .4v4.4L18 2.6Z" />
+                  <path stroke="var(--pen-gold, currentColor)" d="M17.5-2.6v5.2M44.5-2.2v4.4" />
                 </g>
               </svg>
             </button>
