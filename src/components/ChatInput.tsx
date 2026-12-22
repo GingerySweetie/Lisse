@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, Image as ImageIcon, Mail, Paperclip, Send, Square, X } from 'lucide-react';
+import { FileText, Image as ImageIcon, Mail, Paperclip, PenTool, Square, X } from 'lucide-react';
 import type { Attachment } from '../types';
 import {
   attachmentDataUrl,
@@ -446,7 +446,7 @@ export default function ChatInput({
               className="wis-send-btn"
               aria-label="发送"
             >
-              <Send size={24} strokeWidth={1} />
+              <PenTool size={24} strokeWidth={1} />
             </button>
           )}
         </div>
