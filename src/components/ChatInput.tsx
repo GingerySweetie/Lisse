@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, Image as ImageIcon, Paperclip, Send, Square, X } from 'lucide-react';
+import { FileText, Image as ImageIcon, Mail, Paperclip, Send, Square, X } from 'lucide-react';
 import type { Attachment } from '../types';
 import {
   attachmentDataUrl,
@@ -40,6 +40,7 @@ interface Props {
   showStateChips?: boolean;
   /** Hide 长思考 / mood tag row (consult room keeps the composer bare). */
   hideMoodTags?: boolean;
+  ripple?: boolean;
 }
 
 /** Mood tags rendered above the composer. Tapping toggles the prefix
@@ -68,6 +69,7 @@ export default function ChatInput({
   placeholder = '写点什么……',
   supportsImages = true,
   hideMoodTags = false,
+  ripple = false,
 }: Props) {
   const [value, setValue] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -382,7 +384,11 @@ export default function ChatInput({
                   aria-expanded={attachMenuOpen}
                   aria-haspopup="menu"
                 >
-                  <Paperclip size={14} strokeWidth={1.6} />
+                  {ripple ? (
+                    <Mail size={34} strokeWidth={1.1} />
+                  ) : (
+                    <Paperclip size={14} strokeWidth={1.6} />
+                  )}
                 </button>
                 {attachMenuOpen && (
                   <div
@@ -446,7 +452,7 @@ export default function ChatInput({
               className="wis-send-btn"
               aria-label="发送"
             >
-              <Send size={13} strokeWidth={1.7} />
+              <Send size={ripple ? 34 : 13} strokeWidth={ripple ? 1.1 : 1.7} />
             </button>
           )}
         </div>

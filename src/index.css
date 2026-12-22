@@ -257,6 +257,14 @@
   color: var(--color-ink-500);
   font-style: italic;
 }
+.prose-msg:is(.wis-user-bubble, .wis-user-line) h6 {
+  font-style: normal;
+  font-weight: 600;
+  color: inherit;
+}
+.prose-msg:is(.wis-user-bubble, .wis-user-line) h6:only-child {
+  margin-block: 0;
+}
 /* First heading shouldn't have giant top margin. */
 .prose-msg > h1:first-child,
 .prose-msg > h2:first-child,
