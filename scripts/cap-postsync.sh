@@ -364,6 +364,7 @@ EXPECTED=(
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptOAuthClient.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptResponsesClient.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptLoginService.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ReaderKeysPlugin.kt"
 )
 for f in "${EXPECTED[@]}"; do
   if [ ! -f "$f" ]; then
@@ -379,7 +380,8 @@ for marker in 'registerPlugin(StepCounterPlugin' \
               'registerPlugin(AccessibilityCapturePlugin' \
               'registerPlugin(InAppBrowserPlugin' \
               'registerPlugin(LauncherIconPlugin' \
-              'registerPlugin(ChatGptAuthPlugin'; do
+              'registerPlugin(ChatGptAuthPlugin' \
+              'registerPlugin(ReaderKeysPlugin'; do
   if ! grep -q "$marker" \
       "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/MainActivity.kt"; then
     echo "[postsync] ERROR: MainActivity.kt doesn't $marker" >&2

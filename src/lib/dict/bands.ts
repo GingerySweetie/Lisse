@@ -171,6 +171,20 @@ export function findEntry(
   return null;
 }
 
+/** Every headword whose folded form equals the query, in dictionary order. */
+export function findExactEntries(nav: DictNav, query: string): number[] {
+  const folded = foldKey(query);
+  if (!folded) return [];
+  const out: number[] = [];
+  for (let i = lowerBound(nav, folded); i < nav.order.length; i++) {
+    const index = nav.order[i] ?? 0;
+    const fold = nav.folds[index] ?? '';
+    if (fold !== folded) break;
+    out.push(index);
+  }
+  return out;
+}
+
 export function suggest(nav: DictNav, query: string, limit = 8): number[] {
   const folded = foldKey(query);
   if (!folded) return [];

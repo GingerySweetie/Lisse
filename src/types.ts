@@ -557,22 +557,70 @@ export interface DictionaryAsset {
 
 export interface TocEntry {
   title: string;
-  /** Character offset into book.content. */
+  /** Character offset into book.content. PDF outline entries use the 0-based page index. */
   position: number;
   /** Heading level — 1 = top, deeper levels indent further. */
   level: number;
+  /** 1-based PDF page when this entry came from an embedded outline. */
+  page?: number;
 }
 
 export interface Bookmark {
   id: string;
   bookId: string;
-  /** Character offset into book.content. */
+  /** Character offset into book.content. PDF bookmarks store the 0-based page index. */
   position: number;
   /** First ~60 chars of the body at the bookmark, for the list label. */
   snippet: string;
   /** Optional free-form note the user added. */
   note?: string;
+  /** Optional user-facing name. Older bookmarks omit this and keep showing the snippet. */
+  name?: string;
   createdAt: number;
+}
+
+/** Normalized rectangle on a PDF page. Origin is the displayed page's top-left, values in 0–1. */
+export interface PdfNormRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Underline, text note, or pinned note on a scanned page. */
+export interface BookAnnotation {
+  id: string;
+  bookId: string;
+  kind: 'underline' | 'note' | 'pin';
+  /** Reading-order key: char offset for text books, 0-based page for PDF. */
+  position: number;
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
+  start?: number;
+  end?: number;
+  /** 1-based PDF page. */
+  page?: number;
+  rects?: PdfNormRect[];
+  /** Pin location on a PDF page, 0–1. */
+  x?: number;
+  y?: number;
+  note?: string;
+  createdAt: number;
+}
+
+export interface ReaderTypeset {
+  fontSize: number;
+  lineHeight: number;
+  paragraphGap: number;
+  margin: number;
+  align: 'left' | 'justify';
+}
+
+export interface ReaderPrefs {
+  volumeKeys: boolean;
+  lastDictId: string | null;
+  typeset: ReaderTypeset;
 }
 
 /** Period log entry. Anchors the cycle: each entry is a "this is when

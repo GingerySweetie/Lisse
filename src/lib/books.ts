@@ -256,7 +256,7 @@ function virtualChapters(content: string): TocEntry[] {
  *  an older extractor — fewer entries than the new multi-strategy
  *  detector finds). Idempotent. */
 export async function ensureToc(book: Book): Promise<TocEntry[]> {
-  if (book.format === 'dict') return book.toc ?? [];
+  if (book.format === 'dict' || book.format === 'pdf') return book.toc ?? [];
   const fresh = extractToc(book.content, book.format);
   const cached = book.toc ?? [];
   // Use fresh if cache is empty OR if fresh finds noticeably more.
@@ -274,6 +274,7 @@ export async function addBookmark(args: {
   position: number;
   snippet: string;
   note?: string;
+  name?: string;
 }): Promise<Bookmark> {
   const bm: Bookmark = {
     id: newId(),
@@ -281,6 +282,7 @@ export async function addBookmark(args: {
     position: args.position,
     snippet: args.snippet.slice(0, 80),
     note: args.note?.trim() || undefined,
+    name: args.name?.trim() || undefined,
     createdAt: Date.now(),
   };
   await db.bookmarks.add(bm);
@@ -298,6 +300,13 @@ export async function updateBookmarkNote(
   await db.bookmarks.update(id, { note: note.trim() || undefined });
 }
 
+export async function updateBookmarkName(
+  id: string,
+  name: string,
+): Promise<void> {
+  await db.bookmarks.update(id, { name: name.trim() || undefined });
+}
+
 export async function createPdfBook(file: File, title: string, author: string) {
   return db.transaction('rw', db.books, db.pdfFiles, async () => {
     const book = await createBook({ title, author, content: '', format: 'pdf', toc: [] });
@@ -312,7 +321,7 @@ export async function deleteBook(id: string): Promise<void> {
   dropSession(id);
   await db.transaction(
     'rw',
-    [db.books, db.conversations, db.messages, db.bookmarks, db.dictionaries, db.pdfFiles],
+    [db.books, db.conversations, db.messages, db.bookmarks, db.bookAnnotations, db.dictionaries, db.pdfFiles],
     async () => {
       // Delete the linked conversation (if any) along with the book.
       if (book.conversationId) {
@@ -320,6 +329,7 @@ export async function deleteBook(id: string): Promise<void> {
         await db.conversations.delete(book.conversationId);
       }
       await db.bookmarks.where({ bookId: id }).delete();
+      await db.bookAnnotations.where({ bookId: id }).delete();
       await db.pdfFiles.delete(id);
       await db.dictionaries.delete(id);
       await db.books.delete(id);

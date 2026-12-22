@@ -3,6 +3,7 @@ package com.gingery.wisteria
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.BridgeActivity
@@ -12,6 +13,7 @@ import com.gingery.wisteria.plugins.BillSnifferPlugin
 import com.gingery.wisteria.plugins.FileSaverPlugin
 import com.gingery.wisteria.plugins.InAppBrowserPlugin
 import com.gingery.wisteria.plugins.LauncherIconPlugin
+import com.gingery.wisteria.plugins.ReaderKeysPlugin
 import com.gingery.wisteria.plugins.ShareIntentPlugin
 import com.gingery.wisteria.plugins.SleepEstimatePlugin
 import com.gingery.wisteria.plugins.StepCounterPlugin
@@ -30,6 +32,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(FileSaverPlugin::class.java)
         registerPlugin(SystemBarsPlugin::class.java)
         registerPlugin(LauncherIconPlugin::class.java)
+        registerPlugin(ReaderKeysPlugin::class.java)
         registerPlugin(ChatGptAuthPlugin::class.java)
         super.onCreate(savedInstanceState)
 
@@ -60,6 +63,14 @@ class MainActivity : BridgeActivity() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = true
         controller.isAppearanceLightNavigationBars = true
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val plugin = bridge?.getPlugin("ReaderKeys")?.instance
+        if (plugin is ReaderKeysPlugin && plugin.consume(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
