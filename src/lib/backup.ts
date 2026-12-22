@@ -15,6 +15,7 @@ import type {
   Bill,
   Book,
   Bookmark,
+  BookAnnotation,
   BrowserBookmark,
   BrowserScript,
   CirclePost,
@@ -78,6 +79,7 @@ export interface BackupBundle {
   writingStyles?: WritingStyle[];
   books?: Book[];
   bookmarks?: Bookmark[];
+  bookAnnotations?: BookAnnotation[];
   mcpServers?: McpServer[];
   /** Added in v5 — previously omitted from exports. */
   bills?: Bill[];
@@ -108,6 +110,7 @@ type BackupTableName =
   | 'writingStyles'
   | 'books'
   | 'bookmarks'
+  | 'bookAnnotations'
   | 'mcpServers'
   | 'bills'
   | 'periodEntries'
@@ -136,6 +139,7 @@ const BACKUP_TABLES_RAW: BackupTableName[] = [
   'writingStyles',
   'books',
   'bookmarks',
+  'bookAnnotations',
   'mcpServers',
   'bills',
   'periodEntries',
@@ -191,6 +195,7 @@ export async function exportBackup(): Promise<BackupBundle> {
     writingStyles,
     books,
     bookmarks,
+    bookAnnotations,
     mcpServers,
     bills,
     periodEntries,
@@ -219,6 +224,7 @@ export async function exportBackup(): Promise<BackupBundle> {
     db.writingStyles.toArray(),
     db.books.toArray(),
     db.bookmarks.toArray(),
+    db.bookAnnotations.toArray(),
     db.mcpServers.toArray(),
     db.bills.toArray(),
     db.periodEntries.toArray(),
@@ -262,6 +268,7 @@ export async function exportBackup(): Promise<BackupBundle> {
     writingStyles,
     books,
     bookmarks,
+    bookAnnotations,
     mcpServers,
     bills,
     periodEntries,
@@ -333,6 +340,7 @@ const IMPORT_TABLES = [
   db.writingStyles,
   db.books,
   db.bookmarks,
+  db.bookAnnotations,
   db.mcpServers,
   db.bills,
   db.periodEntries,
@@ -454,6 +462,7 @@ export async function importBackup(
       );
       result.booksAdded = await replaceTable(db.books, bundle.books);
       result.bookmarksAdded = await replaceTable(db.bookmarks, bundle.bookmarks);
+      await replaceTable(db.bookAnnotations, bundle.bookAnnotations);
       result.mcpServersAdded = await replaceTable(db.mcpServers, bundle.mcpServers);
       result.billsAdded = await replaceTable(db.bills, bundle.bills);
       result.periodEntriesAdded = await replaceTable(
