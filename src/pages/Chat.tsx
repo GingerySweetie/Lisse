@@ -1025,6 +1025,7 @@ function ChatContent({ conversation, globalRipple }: {
           )}
           <span
             style={{
+              visibility: ripple ? 'hidden' : 'visible',
               fontSize: 11,
               letterSpacing: '0.04em',
               color: skin
@@ -1162,6 +1163,7 @@ function ChatContent({ conversation, globalRipple }: {
               : hasNoEndpoints || !endpointId || !model
           }
           hideMoodTags={ripple}
+          ripple={ripple}
         />
       </div>
 
