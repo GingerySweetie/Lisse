@@ -310,6 +310,7 @@ export interface ImportBackupResult {
   writingStylesAdded: number;
   booksAdded: number;
   bookmarksAdded: number;
+  bookAnnotationsAdded: number;
   mcpServersAdded: number;
   billsAdded: number;
   periodEntriesAdded: number;
@@ -400,6 +401,7 @@ export async function importBackup(
     writingStylesAdded: 0,
     booksAdded: 0,
     bookmarksAdded: 0,
+    bookAnnotationsAdded: 0,
     mcpServersAdded: 0,
     billsAdded: 0,
     periodEntriesAdded: 0,
@@ -462,7 +464,10 @@ export async function importBackup(
       );
       result.booksAdded = await replaceTable(db.books, bundle.books);
       result.bookmarksAdded = await replaceTable(db.bookmarks, bundle.bookmarks);
-      await replaceTable(db.bookAnnotations, bundle.bookAnnotations);
+      result.bookAnnotationsAdded = await replaceTable(
+        db.bookAnnotations,
+        bundle.bookAnnotations,
+      );
       result.mcpServersAdded = await replaceTable(db.mcpServers, bundle.mcpServers);
       result.billsAdded = await replaceTable(db.bills, bundle.bills);
       result.periodEntriesAdded = await replaceTable(
