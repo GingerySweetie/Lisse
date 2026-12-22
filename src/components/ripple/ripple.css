@@ -319,16 +319,9 @@
 }
 
 .wis-chat-page.skin-ripple .wis-composer-field {
-  border: 0;
-  border-bottom: 1px solid rgba(168, 184, 196, 0.55);
-  border-radius: 0;
-  scrollbar-width: none;
+  border-color: rgba(168, 184, 196, 0.55);
   color: rgba(48, 60, 72, 0.95);
   background: transparent;
-}
-
-.wis-chat-page.skin-ripple .wis-composer-field::-webkit-scrollbar {
-  display: none;
 }
 
 .wis-chat-page.skin-ripple .wis-composer-field::placeholder {
@@ -342,11 +335,6 @@
 .wis-chat-page.skin-ripple .wis-send-btn {
   border-color: rgba(168, 184, 196, 0.6);
   color: rgba(96, 116, 132, 0.8);
-}
-
-.wis-chat-page.skin-ripple .wis-send-btn:not(.is-stop) {
-  border: 0;
-  background: transparent;
 }
 
 .wis-chat-page.skin-ripple .wis-send-btn:hover {
