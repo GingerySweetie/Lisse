@@ -1,13 +1,17 @@
+import { useState } from 'react';
+
 interface Props {
   label: string;
   max?: number;
   progress: number;
-  onProgress: (value: number) => void;
   onSubmit: (raw: string) => void;
   onClose: () => void;
 }
 
-export default function JumpDialog({ label, max, progress, onProgress, onSubmit, onClose }: Props) {
+export default function JumpDialog({ label, max, progress, onSubmit, onClose }: Props) {
+  const last = max ?? 100;
+  const first = max ? 1 : 0;
+  const [target, setTarget] = useState(() => String(first + Math.round(progress * (last - first))));
   return (
     <div className="reader-panel" role="dialog" aria-label="跳页">
       <div className="reader-sheet-head">
@@ -20,12 +24,12 @@ export default function JumpDialog({ label, max, progress, onProgress, onSubmit,
         className="reader-sheet-body space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
-          const data = new FormData(event.currentTarget);
-          onSubmit(String(data.get('jump') ?? ''));
+          onSubmit(target);
         }}
       >
         <input
-          name="jump"
+          type="number" min={first} max={last} step={1} required
+          value={target} onChange={event => setTarget(event.target.value)}
           inputMode="numeric"
           placeholder={max ? `1 – ${max}` : '输入位置'}
           className="w-full rounded-xl border border-lavender-200 bg-white px-3 py-2 text-sm"
@@ -34,10 +38,8 @@ export default function JumpDialog({ label, max, progress, onProgress, onSubmit,
           进度
           <input
             type="range"
-            min={0}
-            max={1000}
-            value={Math.round(progress * 1000)}
-            onChange={(event) => onProgress(Number(event.target.value) / 1000)}
+            min={first} max={last} step={1}
+            value={Number(target) || first} onChange={event => setTarget(event.target.value)}
             className="mt-1 w-full"
           />
         </label>
