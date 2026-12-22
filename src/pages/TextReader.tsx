@@ -428,15 +428,20 @@ export default function TextReader({ book }: { book: Book }) {
   }, [annotations, book.content, typeset, book.format]);
 
   useEffect(() => {
-    let stop = () => {};
-    void (async () => {
-      await setReaderVolumeKeys(volumeKeys);
-      stop = await listenReaderVolumeKeys((direction) => {
+    if (!volumeKeys) return;
+    let active = true;
+    let stop: (() => void) | undefined;
+    void listenReaderVolumeKeys((direction) => {
+      if (!active) return;
         pageBy(direction === 'up' ? -1 : 1);
-      });
-    })();
+    }).then(remove => {
+      if (!active) { remove(); return; }
+      stop = remove;
+      void setReaderVolumeKeys(true);
+    });
     return () => {
-      stop();
+      active = false;
+      stop?.();
       void setReaderVolumeKeys(false);
     };
   }, [volumeKeys]);
@@ -455,6 +460,8 @@ export default function TextReader({ book }: { book: Book }) {
     el.scrollTop += delta * Math.max(80, el.clientHeight * 0.92);
   }
 
+  const ignoreTouch = useRef(false);
+  const lastTouchEnd = useRef(0);
   function onPointerEnd(clientX: number, clientY: number, rect: DOMRect) {
     const selected = Boolean(window.getSelection()?.toString().trim());
     if (selected) {
@@ -578,6 +585,9 @@ export default function TextReader({ book }: { book: Book }) {
         onScroll={handleScroll}
         onMouseUp={captureSelection}
         onTouchStart={(event) => {
+          window.clearTimeout(touchRef.current.timer);
+          ignoreTouch.current = event.touches.length > 1 || Boolean((event.target as Element).closest('a,button,input,textarea,select'));
+          if (ignoreTouch.current) return;
           const t = event.touches[0];
           if (!t) return;
           touchRef.current = { x: t.clientX, y: t.clientY, t: Date.now(), moved: false, longPress: false, timer: window.setTimeout(() => { touchRef.current.longPress = true; }, 420) };
@@ -590,7 +600,10 @@ export default function TextReader({ book }: { book: Book }) {
             window.clearTimeout(touchRef.current.timer);
           }
         }}
+        onTouchCancel={() => { ignoreTouch.current = true; window.clearTimeout(touchRef.current.timer); }}
         onTouchEnd={(event) => {
+          lastTouchEnd.current = Date.now();
+          if (ignoreTouch.current) return;
           window.clearTimeout(touchRef.current.timer);
           const t = event.changedTouches[0];
           const rect = readerRef.current?.getBoundingClientRect();
@@ -599,7 +612,7 @@ export default function TextReader({ book }: { book: Book }) {
         onClick={(event) => {
           const rect = readerRef.current?.getBoundingClientRect();
           if (!rect) return;
-          if (Date.now() - touchRef.current.t < 500) return;
+          if (Date.now() - lastTouchEnd.current < 500 || (event.target as Element).closest('a,button,input,textarea,select')) return;
           touchRef.current = { x: event.clientX, y: event.clientY, t: Date.now() - 40, moved: false, longPress: false, timer: 0 };
           onPointerEnd(event.clientX, event.clientY, rect);
         }}
@@ -774,7 +787,6 @@ export default function TextReader({ book }: { book: Book }) {
         <JumpDialog
           label="按阅读进度跳转"
           progress={scrollFraction}
-          onProgress={(value) => jumpToPosition(Math.floor(value * book.totalChars), 'manual')}
           onSubmit={(raw) => {
             const pct = Number(raw);
             if (Number.isFinite(pct)) jumpToPosition(Math.floor((Math.max(0, Math.min(100, pct)) / 100) * book.totalChars), 'manual');
