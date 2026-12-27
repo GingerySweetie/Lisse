@@ -1,18 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import ChatGptAuth from '../lib/native/chatgpt-auth';
 import { batchCommit, createBranch } from '../lib/workshop/github';
 
 type Status = {
-  running?: boolean; lines?: {who:string; text:string}[]; grok?:boolean; repo?:string; baseSha?:string;
+  approvalId?:string; roomId?:string; phase?:string; waiting?:boolean; pausing?:boolean; approved?:boolean;
+  rooms?:{id:string; repo:string; title:string}[];
+  tasks?:{owner:string; title:string; status:'todo'|'doing'|'done'}[];
+  codexCalls?:number; grokCalls?:number; editor?:string; direct?:string;
+  running?: boolean; lines?: {who:string; text:string; at?:number}[]; grok?:boolean; repo?:string; baseSha?:string;
   changes?: {path:string;before:string;after:string}[]; staged?: {path:string;content:string}[]; agent?: string; tokens?: number; pr?: string;
   quota?: { primary?: number; secondary?: number; at: number };
 };
 type Launch = { grok:boolean; repo: string; token: string; key: string; model: string; cursorModel: string; task: string };
 const service = ChatGptAuth as unknown as {
   workshopStatus(): Promise<Status>;
-  startWorkshop(args: Launch): Promise<void>;
-  workshopNote(args: {text: string}): Promise<void>;
+  startWorkshop(args: Launch & {roomId?:string}): Promise<void>;
+  workshopControl(args:{op:string; roomId:string}): Promise<void>;
+  workshopNote(args: {text: string; roomId?:string}): Promise<void>;
   stopWorkshop(): Promise<void>;
 };
 
@@ -49,9 +54,37 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
   const [error,setError] = useState('');
   const [commit, setCommit] = useState('');
   const other = !!status.grok !== config.grok;
+  useEffect(() => {
+    setCommit(status.approvalId ? localStorage.getItem('workshop-commit:' + status.approvalId) ?? '' : '');
+  }, [status.approvalId]);
+  const feed = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [to,setTo] = useState('');
+  const room = config.grok && !other ? status.roomId : undefined;
+  const hasRoom = !!room;
+  const wrongRepo = hasRoom && config.repo !== status.repo;
+  const canResume = hasRoom && !status.running && !status.waiting && !status.approved;
+  const version = useRef(0);
+  useEffect(() => {
+    if (stick.current && feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  }, [status.lines?.length,room]);
+  async function control(op:string, id = room ?? '') {
+    if (op === 'delete' && !window.confirm('删除本机项目记录和暂存修改？已提交的分支不受影响。')) return;
+    setBusy(true);
+    setError('');
+    version.current++;
+    try {
+      await service.workshopControl({op, roomId:id});
+      const next = await service.workshopStatus();
+      setStatus(next);
+      onBusy(!!next.running);
+      if (op !== 'pause') { setDraft(''); setTo(''); setCommit(''); stick.current = true; }
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { version.current++; setBusy(false); }
+  }
   const peer = config.grok ? 'Grok' : 'Cursor';
   async function submit() {
-    if (!status.staged?.length || !status.baseSha || status.repo !== config.repo || !ready || other || status.running) return;
+    if (!status.approved || !status.staged?.length || !status.baseSha || status.repo !== config.repo || !ready || other || status.running) return;
     setBusy(true);
     setError('');
     try {
@@ -61,6 +94,7 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
       await createBranch(cfg,branch,status.baseSha);
       const result = await batchCommit(cfg,status.staged,'Codex + Grok workshop changes',branch);
       setCommit(result.url);
+      if (status.approvalId) localStorage.setItem('workshop-commit:' + status.approvalId,result.url);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
@@ -70,8 +104,9 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
     let closed = false;
     const refresh = async () => {
       try {
+        const request = version.current;
         const next = await service.workshopStatus();
-        if (!closed) { setStatus(next); onBusy(!!next.running); }
+        if (!closed && request === version.current) { setStatus(next); onBusy(!!next.running); }
       } catch { if (!closed) setError('后台服务不可用，请更新 APK'); }
     };
     void refresh();
@@ -82,21 +117,23 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
     setBusy(true);
     setError('');
     try {
+      version.current++;
+      const text = draft.trim() && to && config.grok ? '@' + to + ' ' + draft.trim() : draft.trim();
       if (stop) await service.stopWorkshop();
-      else if (status.running) await service.workshopNote({text:draft.trim()});
+      else if (status.running) await service.workshopNote({text,roomId:room});
       else {
         if (!ready || !config.repo || !config.model || !config.token || !config.key)
           throw new Error(config.grok ? '请连接 Grok 与 GitHub，选择 Grok 模型并填写 Codex 订阅模型' : '请连接 Cursor 官方直连，填写 GitHub Token、仓库及订阅模型');
-        if (status.staged?.length && !commit && !window.confirm('启动新任务将替换暂存修改，继续吗？')) return;
+        if (!config.grok && !status.roomId && status.staged?.length && !commit && !window.confirm('启动新任务将替换暂存修改，继续吗？')) return;
         setCommit('');
-        await service.startWorkshop({...config,task:draft.trim()});
+        await service.startWorkshop({...config,roomId:room,task:text});
       }
-      if (!stop) setDraft('');
+      if (!stop) { setDraft(''); setTo(''); stick.current = true; }
       const next = await service.workshopStatus();
       setStatus(next);
       onBusy(!!next.running);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    finally { setBusy(false); }
+    finally { version.current++; setBusy(false); }
   }
   return <section className="space-y-3 rounded-xl border border-slate-200 p-3 text-xs">
     <div className="grid grid-cols-2 gap-3">
@@ -107,12 +144,47 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
     <p>点名称核对官方用量。手填值仅保存在本机，不随账号或周期自动重置。</p>
     {native && <>
       {other && status.running ? <p>另一组接力正在运行，请切回 Codex ↔ {status.grok ? 'Grok' : 'Cursor'}。</p> : <>
-      <strong className="block">后台接力 · {status.running ? '运行中' : '独立新任务'}</strong>
-      <p>{config.grok ? '每次最多 12 次 Grok 请求、4 次 Codex 请求。' : '使用 ChatGPT 订阅与 Cursor 官方直连。'}最多 3 轮、3 小时。可锁屏或离开工房，系统终止进程后不会重发。记录仅在本次进程内保留。</p>
-      {!other && !!status.lines?.length && <div role="log" className="max-h-72 space-y-2 overflow-y-auto">
-        {status.lines.map((line,i) => <div className="rounded-lg bg-white/70 p-2" key={i}><strong>{line.who === 'Codex' ? 'Codex → ' + peer : line.who === peer ? peer + ' → Codex' : line.who}</strong>
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line.text}</p></div>)}
+      {config.grok && <div className="flex min-w-0 items-center gap-2">
+        <select aria-label="切换项目" className="min-w-0 flex-1 rounded-lg bg-white/70 p-2 text-sm" value={room ?? ''}
+          disabled={busy || status.running} onChange={e=>void control(e.target.value ? 'open' : 'new',e.target.value)}>
+          <option value="">新项目</option>
+          {status.rooms?.map(r=><option key={r.id} value={r.id}>{r.repo} · {r.title}</option>)}
+        </select>
+        <button className="btn-secondary" disabled={busy || status.running} onClick={()=>void control('new')}>新建</button>
+        {hasRoom && !status.running && <button disabled={busy} className="p-2 text-rose-700" onClick={()=>void control('delete')}>删除</button>}
       </div>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong className="text-sm">Codex · {peer} · 我</strong>
+        <span aria-live="polite">{hasRoom ? status.phase : status.running ? '运行中' : '等待任务'}</span>
+      </div>
+      {config.grok && <p className="text-ink-500">每次启动最多 4 次 Codex、12 次 Grok 请求，最长 3 小时。项目保存在本机，重启后手动继续。复核通过后才能提交。</p>}
+      {!config.grok && <p>Cursor 后台接力最多 3 轮、3 小时。记录仅在当前进程保留。</p>}
+      {wrongRepo && <p role="alert">请先连接项目仓库 {status.repo}，再继续。</p>}
+      {config.grok && !hasRoom && <p className="rounded-xl bg-white/60 p-3 text-sm leading-relaxed">写下目标，我俩会在这里分工、讨论和改代码。你可以旁观，也可以点名让其中一位接手。</p>}
+      {!other && !!status.lines?.length && <div ref={feed} role="log" aria-label="项目群聊"
+        onScroll={e=>{const el=e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;}}
+        className="max-h-[49dvh] min-h-28 space-y-3 overflow-y-auto py-2">
+        {status.lines.map((line,i) => line.who === '工房'
+          ? <p key={i} className="text-center text-ink-500">{line.text}</p>
+          : <article key={i} className={'max-w-[93%] rounded-2xl px-3 py-2 ' +
+            (line.who==='我' ? 'ml-auto rounded-tr-sm bg-teal-100/60' :
+             line.who==='Codex' ? 'rounded-tl-sm bg-white/80' : 'rounded-tl-sm bg-sky-100/60')}>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <strong>{line.who}</strong>
+                {line.at && <time className="text-[10px] opacity-60">{new Date(line.at).toLocaleString([], {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time>}
+              </div>
+              <p className="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{line.text}</p>
+            </article>)}
+      </div>}
+      {hasRoom && <details className="rounded-xl border border-slate-200 p-2">
+        <summary>任务清单　{status.tasks?.filter(t=>t.status==='done').length ?? 0} / {status.tasks?.length ?? 0}　·　暂存 {status.staged?.length ?? 0} 个文件</summary>
+        <p className="mt-2">本次请求　Codex {status.codexCalls ?? 0}/4　Grok {status.grokCalls ?? 0}/12</p>
+        {status.tasks?.map((t,i)=><div key={i} className="mt-2 flex items-start gap-2">
+          <span className="shrink-0">{({todo:'待办',doing:'进行中',done:'已完成'})[t.status]}</span>
+          <span className="flex-1 break-words">{t.title}</span><strong>{t.owner}</strong>
+        </div>)}
+        {status.editor && <p className="mt-2">上次修改 · {status.editor}</p>}
+      </details>}
       {!other && <div className="flex flex-wrap gap-2">
         {status.agent && <a className="underline" href={'https://cursor.com/agents/'+status.agent} target="_blank" rel="noopener noreferrer">Cursor 任务 ↗</a>}
         {status.pr && <a className="underline" href={status.pr} target="_blank" rel="noopener noreferrer">查看 PR ↗</a>}
@@ -125,14 +197,24 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
           <pre className="whitespace-pre-wrap bg-red-50 p-2">{c.before}</pre>
           <pre className="whitespace-pre-wrap bg-green-50 p-2">{c.after}</pre>
         </details>)}
-        {commit ? <a className="underline" href={commit} target="_blank" rel="noopener noreferrer">查看提交 ↗</a> :
+        {!status.approved ? <p>暂存内容还需另一位成员复核。</p> : commit ? <a className="underline" href={commit} target="_blank" rel="noopener noreferrer">查看提交 ↗</a> :
           <button type="button" disabled={busy || !ready || status.repo !== config.repo} className="btn-secondary" onClick={()=>void submit()}>确认提交到新分支</button>}
       </>}
-      <textarea className="w-full rounded-lg border p-2 text-sm" rows={2} maxLength={4000}
-        placeholder={status.running ? '补充要求，下一次交接生效' : '让他们在后台做什么？'} value={draft} onChange={e=>setDraft(e.target.value)} />
-      <button type="button" className="btn-primary" disabled={busy || foreground || !draft.trim()} onClick={()=>void send()}>
-        {status.running ? '插一句' : '启动后台接力'}</button>
-      {status.running && <button type="button" className="btn-secondary" disabled={busy} onClick={()=>void send(true)}>{config.grok ? "停止接力" : "停止接力（云任务继续）"}</button>}
+      {config.grok && <div className="flex flex-wrap items-center gap-2">
+        {['','Codex','Grok'].map(name => <button type="button" key={name} aria-pressed={to===name}
+          onClick={()=>setTo(name)} className={'rounded-full px-3 py-1.5 ' + (to===name ? 'bg-slate-700 text-white' : 'bg-slate-100 text-slate-700')}>
+          {name ? '@'+name : '全体'}</button>)}
+        {hasRoom && status.direct && <span>下一位 · {status.direct}</span>}
+      </div>}
+      <textarea className="w-full rounded-xl border border-slate-200 bg-white/75 p-3 text-sm" rows={2} maxLength={3990}
+        aria-label="项目消息" placeholder={status.running ? '补充要求，下次交接生效…' : hasRoom ? '继续讨论或调整分工…' : '给他们一个目标…'}
+        value={draft} onChange={e=>setDraft(e.target.value)} />
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-primary" disabled={busy || foreground || !!wrongRepo || (!draft.trim() && !canResume)}
+          onClick={()=>void send()}>{status.running ? '发送' : hasRoom ? '继续项目' : config.grok ? '开始协作' : '启动后台接力'}</button>
+        {hasRoom && status.running && <button className="btn-secondary" disabled={busy || status.pausing} onClick={()=>void control('pause')}>{status.pausing ? '暂停中' : '暂停'}</button>}
+        {status.running && <button type="button" className="btn-secondary" disabled={busy} onClick={()=>void send(true)}>{config.grok ? "停止" : "停止接力（云任务继续）"}</button>}
+      </div>
       </>}
       {error && <p role="alert">{error}</p>}
     </>}

@@ -23,12 +23,63 @@ class WorkshopService : Service() {
         private var pending: JSONObject? = null
         private var worker: Worker? = null
 
+        private var rooms: WorkshopRooms? = null
+        private var catalog = JSONArray()
+        private fun initRooms(context: android.content.Context): WorkshopRooms {
+            rooms?.let { return it }
+            val disk = WorkshopRooms(context)
+            rooms = disk
+            catalog = disk.list()
+            if (state.length() == 0 && catalog.length() > 0) state = disk.load(catalog.getJSONObject(0).getString("id"))
+            return disk
+        }
+        private fun save() { if (state.has("roomId")) rooms?.save(state) }
+        @Synchronized fun control(context: android.content.Context, op: String, id: String) {
+            val disk = initRooms(context)
+            if (op == "pause") {
+                check(state.optString("roomId") == id && state.optBoolean("running") && id.isNotEmpty())
+                state.put("pausing",true).put("phase","本次请求结束后暂停")
+                return
+            }
+            check(worker == null && pending == null)
+            when (op) {
+                "open" -> state = disk.load(id)
+                "delete" -> {
+                    disk.remove(id)
+                    if (state.optString("roomId") == id) state = JSONObject()
+                }
+                "new" -> state = JSONObject()
+                else -> error("unknown operation")
+            }
+            catalog = disk.list()
+        }
+
         @Synchronized fun launch(context: android.content.Context, input: JSONObject) {
             check(worker == null && pending == null) { "已有后台任务" }
+            val disk = initRooms(context)
+            val text = input.getString("task").trim()
+            val id = input.optString("roomId")
+            val grok = input.optBoolean("grok")
+            require(text.length <= 4000 && (text.isNotEmpty() || (grok && id.isNotEmpty())))
+            if (grok && id.isNotEmpty()) {
+                check(id == state.optString("roomId") && input.getString("repo") == state.getString("repo"))
+                check(!state.optBoolean("waiting") || text.isNotEmpty())
+                state.put("approved",false).put("waiting",false)
+                if (text.isNotEmpty()) note(text)
+            } else {
+                state = JSONObject().put("lines",JSONArray()).put("grok",grok).put("repo",input.getString("repo"))
+                if (grok) {
+                    state.put("roomId",java.util.UUID.randomUUID().toString()).put("goal",text)
+                        .put("notes",JSONArray()).put("next","Codex")
+                    append("我",text)
+                    target(text)?.let { state.put("direct",it) }
+                }
+            }
             pending = input
-            state = JSONObject().put("running", true).put("lines", JSONArray())
-                .put("grok",input.optBoolean("grok")).put("repo",input.optString("repo"))
+            state.put("running",true).put("pausing",false).put("phase","准备中").put("codexCalls",0).put("grokCalls",0)
             try {
+                save()
+                if (grok) catalog = disk.list()
                 androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, WorkshopService::class.java))
             } catch (e: Exception) {
                 pending = null
@@ -36,17 +87,38 @@ class WorkshopService : Service() {
                 throw e
             }
         }
-        @Synchronized fun snapshot(): JSObject = JSObject(state.toString())
+        @Synchronized fun snapshot(context: android.content.Context? = null): JSObject {
+            if (context != null) initRooms(context)
+            val result = JSObject(state.toString())
+            result.put("rooms",catalog)
+            return result
+        }
         @Synchronized fun append(who: String, text: String) {
-            state.getJSONArray("lines").put(JSONObject().put("who",who).put("text",text.take(8000)))
+            state.getJSONArray("lines").put(JSONObject().put("who",who).put("text",text.take(8000))
+                .put("at",System.currentTimeMillis()))
         }
         @Synchronized fun update(key: String, value: Any) { state.put(key,value) }
-        @Synchronized fun add(text: String) {
-            val job = worker ?: error("任务尚未启动或已结束")
-            check(!job.closed && !job.cancelled.get()) { "本轮已经结束" }
-            require(text.isNotBlank() && text.length <= 4000)
-            job.extra.add(text)
+        private fun target(text: String) = when {
+            text.startsWith("@Codex",true) -> "Codex"
+            text.startsWith("@Grok",true) -> "Grok"
+            else -> null
+        }
+        private fun note(text: String) {
+            state.getJSONArray("notes").put(text)
+            target(text)?.let { state.put("direct",it) }
             append("我",text)
+        }
+        @Synchronized fun add(text: String, id: String) {
+            val job = worker ?: error("任务尚未启动或已结束")
+            check(!job.closed && !job.cancelled.get() && state.optString("roomId") == id)
+            require(text.isNotBlank() && text.length <= 4000)
+            if (state.has("roomId")) {
+                note(text)
+                save()
+            } else {
+                job.extra.add(text)
+                append("我",text)
+            }
         }
         @Synchronized fun stop() {
             pending = null
@@ -84,6 +156,7 @@ class WorkshopService : Service() {
                 job.runner = thread(name="workshop-relay") {
                     try { job.run() }
                     catch (e: Exception) {
+                        update("phase",if (job.cancelled.get()) "已停止" else "中断，可继续")
                         append("工房", when {
                             job.cancelled.get() -> "接力已停止"
                             e is RelayError -> e.message ?: "任务失败"
@@ -94,6 +167,8 @@ class WorkshopService : Service() {
                     } finally {
                         synchronized(Companion) {
                             state.put("running",false)
+                            state.put("pausing",false)
+                            runCatching { save() }.onFailure { append("工房","本机保存失败，请检查存储空间") }
                             worker = null
                         }
                         stopSelf(startId)
@@ -180,7 +255,7 @@ class WorkshopService : Service() {
         fun run() {
             if (!repo.matches(Regex("[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+")) || repo.substringAfter('/') in listOf(".",".."))
                 throw RelayError("仓库名无效")
-            append("我",task())
+            if (!args.optBoolean("grok")) append("我",task())
             val base = JSONObject(request(false,"")).getString("default_branch")
             if (args.optBoolean("grok")) {
                 require(args.getString("key").startsWith("xai-"))
@@ -188,13 +263,30 @@ class WorkshopService : Service() {
                     model = args.getString("cursorModel"),
                     get = { request(false,it) },
                     post = { request(false,"/chat/completions",it,true) },
-                    ask = ::ask, task = ::task,
-                    say = { who, text -> append(who,text) },
-                    update = { key, value -> update(key,value) },
-                    finish = { sent -> synchronized(Companion) {
-                        guard()
-                        if (task() == sent) { closed = true; true } else false
-                    } },
+                    ask = ::ask,
+                    snapshot = { snapshot() },
+                    checkpoint = { delta, seen, terminal ->
+                        synchronized(Companion) {
+                            guard()
+                            val stale = seen != state.getJSONArray("notes").length()
+                            if (!stale && delta.has("message")) state.remove("direct")
+                            val message = delta.optJSONObject("message")
+                            if (message != null) append(message.getString("who"),message.getString("text"))
+                            delta.remove("message")
+                            for (key in delta.keys()) state.put(key,delta.get(key))
+                            val pause = state.optBoolean("pausing")
+                            val done = terminal && !stale && !pause
+                            if (!done) {
+                                state.put("approved",false).put("waiting",false)
+                                if (stale) state.put("phase","有新补充，继续讨论")
+                            }
+                            if (pause) state.put("phase","已暂停")
+                            if (pause || done) closed = true
+                            if (done && state.optBoolean("approved")) state.put("approvalId",java.util.UUID.randomUUID().toString())
+                            save()
+                            closed
+                        }
+                    },
                     guard = ::guard
                 ).run(base)
                 return
