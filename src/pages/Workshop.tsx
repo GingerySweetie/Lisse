@@ -1,3 +1,4 @@
+import { runBridge } from '../lib/workshop/bridge';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { GithubIcon } from '../components/icons/GithubIcon';
@@ -150,6 +151,10 @@ export default function WorkshopPage() {
   const [cursorConnecting, setCursorConnecting] = useState(false);
   const [cursorError, setCursorError] = useState('');
   const [autoCreatePR, setAutoCreatePR] = useState(true);
+  const [relay, setRelay] = useState(false);
+  const [relayModel, setRelayModel] = useState('');
+  const relayController = useRef<AbortController | null>(null);
+  useEffect(() => () => relayController.current?.abort(), []);
   const [agentMode, setAgentMode] = useState<'agent' | 'plan'>('agent');
   const [cursorAgent, setCursorAgent] = useState<CursorAgent | null>(null);
   const [cursorBranches, setCursorBranches] = useState<CursorGitBranch[]>([]);
@@ -532,6 +537,12 @@ export default function WorkshopPage() {
     if (!cursorMe || !cursorKey.trim() || !cursorRepoUrl || !prompt) return;
     if (followUp && !cursorAgent) return;
 
+    const paired = relay && !followUp;
+    if (paired && (!autoCreatePR || agentMode !== 'agent' || !ghToken.trim() || !relayModel.trim() ||
+        toGithubRepoUrl(repoInput) !== cursorRepoUrl)) {
+      setCursorError('接力需要 Agent 模式、自动创建 PR、有效仓库、GitHub Token 和订阅模型 ID');
+      return;
+    }
     // Detach previous local watch first — cloud agents keep running.
     if (abortRef.current) {
       abortRef.current.abort();
@@ -564,16 +575,17 @@ export default function WorkshopPage() {
     addLog(`额度走 Cursor 账号 · API Base: ${resolveCursorApiBase(cursorBase)}`, 'info');
 
     try {
-      const result = await runCursorCloudAgent({
+      if (paired) relayController.current = ctrl;
+      const dispatch = (task: string, id?: string) => runCursorCloudAgent({
         apiKey: cursorKey.trim(),
         baseUrl: cursorBase.trim() || undefined,
-        taskText: prompt,
+        taskText: task,
         repoUrl: cursorRepoUrl,
         startingRef: repoInfo?.defaultBranch,
         modelId: cursorModelId || undefined,
         autoCreatePR,
         mode: agentMode,
-        agentId: followUp ? cursorAgent?.id : undefined,
+        agentId: id,
         signal: ctrl.signal,
         cancelOnAbort: false,
         onLog: addLog,
@@ -584,10 +596,16 @@ export default function WorkshopPage() {
             const rest = prev.filter((a) => a.id !== agent.id);
             return [agent, ...rest];
           });
-          if (!followUp) setTaskText('');
+          if (!followUp && !id) setTaskText('');
         },
       });
 
+      const result = paired
+        ? await runBridge({
+            task: prompt, repoUrl: cursorRepoUrl, token: ghToken.trim(),
+            model: relayModel.trim(), signal: ctrl.signal, log: addLog, dispatch,
+          })
+        : await dispatch(prompt, followUp ? cursorAgent?.id : undefined);
       if (abortRef.current !== ctrl) return;
 
       setCursorAgent(result.agent);
@@ -878,6 +896,26 @@ export default function WorkshopPage() {
               onConnect={handleConnect}
               onDisconnect={handleDisconnect}
             />
+          )}
+
+          {engine === 'cursor' && !directGrok && (
+            <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={relay} disabled={runState === 'running'}
+                  onChange={e => setRelay(e.target.checked)} />
+                Codex × Cursor 自动接力
+              </label>
+              {relay && <>
+                <p className="text-xs">仅限 Android 新任务。请先登录聊天订阅，选择 Agent 并开启自动创建 PR。任务与补丁发给 Codex，计划与意见发给 Cursor。最多 3 次 Cursor 运行、4 次订阅请求，可能计费。请保持工房打开，切换任务会中断接力。合并需手动操作。</p>
+                <input className="w-full rounded border p-2" value={relayModel}
+                  aria-label="订阅模型 ID" placeholder="聊天中可用的订阅模型 ID"
+                  onChange={e => setRelayModel(e.target.value)} />
+                <input className="w-full rounded border p-2" type="password" autoComplete="off"
+                  aria-label="接力 GitHub Token" placeholder="GitHub Token（需读取 PR）"
+                  value={ghToken} onChange={e => setGhToken(e.target.value)} />
+                {runState === 'running' && <button onClick={handleStop}>停止接力（已派发的云任务继续）</button>}
+              </>}
+            </div>
           )}
 
           {/* CLWD 派发任务队列（本地 worker） */}
