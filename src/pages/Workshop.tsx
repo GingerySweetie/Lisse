@@ -998,7 +998,6 @@ export default function WorkshopPage() {
 
           {relay && (
             <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
-              <>
                 <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>
                 <input className="w-full rounded border p-2" value={relayModel}
                   aria-label="订阅模型 ID" placeholder={settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel ? '沿用 Worker · ' + settings.workshopModel : '聊天中可用的订阅模型 ID'}
@@ -1051,7 +1050,6 @@ export default function WorkshopPage() {
                 </div>
                 {!cursorReady && <p className="text-xs">请先连接 Cursor Cloud 并填写仓库。</p>}
                 <p className="text-xs">每次启动最多 3 轮，保持工房打开。停止只中断本机接力，云端任务需单独取消。</p>
-              </>}
             </div>
           )}
 
