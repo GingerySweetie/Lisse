@@ -1,4 +1,4 @@
-import { runBridge } from '../lib/workshop/bridge';
+import { runBridge, type RelayLine } from '../lib/workshop/bridge';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { GithubIcon } from '../components/icons/GithubIcon';
@@ -152,6 +152,20 @@ export default function WorkshopPage() {
   const [cursorError, setCursorError] = useState('');
   const [autoCreatePR, setAutoCreatePR] = useState(true);
   const [relay, setRelay] = useState(false);
+  const [lines, setLines] = useState<RelayLine[]>([]);
+  const [live, setLive] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [pending, setPending] = useState(0);
+  const extras = useRef<string[]>([]);
+  const sentCount = useRef(0);
+  const [session, setSession] = useState<{agentId: string; pr: string; repo: string; task: string} | null>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (feed.current) feed.current.scrollTop = feed.current.scrollHeight;
+  }, [lines]);
+  function say(who: RelayLine['who'], text: string) {
+    setLines(old => [...old, {who, text}]);
+  }
   const [relayModel, setRelayModel] = useState('');
   const relayController = useRef<AbortController | null>(null);
   useEffect(() => () => relayController.current?.abort(), []);
@@ -208,10 +222,10 @@ export default function WorkshopPage() {
   }, [endpoints, settings, selectedEndpointId]);
 
   useEffect(() => {
-    if (logEndRef.current) {
+    if (!relay && logEndRef.current) {
       logEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [logs]);
+  }, [logs, relay]);
 
   // ── Log helper ─────────────────────────────────────────────────────
 
@@ -533,15 +547,35 @@ export default function WorkshopPage() {
   }
 
   async function handleRunCursor(followUp: boolean) {
-    const prompt = followUp ? followUpText.trim() : taskText.trim();
+    const paired = relay && !followUp;
+    if (relayController.current) return;
+    const prompt = paired ? (session?.task || draft.trim()) : followUp ? followUpText.trim() : taskText.trim();
+    const model = relayModel.trim() || (settings?.workshopEndpointId === 'chatgpt-subscription' ? settings.workshopModel : '') || '';
     if (!cursorMe || !cursorKey.trim() || !cursorRepoUrl || !prompt) return;
     if (followUp && !cursorAgent) return;
 
-    const paired = relay && !followUp;
-    if (paired && (!autoCreatePR || agentMode !== 'agent' || !ghToken.trim() || !relayModel.trim() ||
-        toGithubRepoUrl(repoInput) !== cursorRepoUrl)) {
-      setCursorError('接力需要 Agent 模式、自动创建 PR、有效仓库、GitHub Token 和订阅模型 ID');
-      return;
+    if (paired) {
+      if (session && session.repo !== cursorRepoUrl) {
+        say('工房', '仓库已更换，请先点新任务');
+        return;
+      }
+      if (!ghToken.trim() || !model || toGithubRepoUrl(repoInput) !== cursorRepoUrl) {
+        say('工房', '请检查仓库、GitHub Token 和订阅模型 ID');
+        return;
+      }
+      if (!session) {
+        setLines([]);
+        extras.current = [];
+        sentCount.current = 0;
+        setPending(0);
+        setCursorAgent(null);
+      } else if (draft.trim()) {
+        extras.current.push(draft.trim());
+        setPending(extras.current.length - sentCount.current);
+      }
+      if (draft.trim()) say('我', draft.trim());
+      setDraft('');
+      setLive(true);
     }
     // Detach previous local watch first — cloud agents keep running.
     if (abortRef.current) {
@@ -583,8 +617,8 @@ export default function WorkshopPage() {
         repoUrl: cursorRepoUrl,
         startingRef: repoInfo?.defaultBranch,
         modelId: cursorModelId || undefined,
-        autoCreatePR,
-        mode: agentMode,
+        autoCreatePR: paired || autoCreatePR,
+        mode: paired ? 'agent' : agentMode,
         agentId: id,
         signal: ctrl.signal,
         cancelOnAbort: false,
@@ -596,18 +630,29 @@ export default function WorkshopPage() {
             const rest = prev.filter((a) => a.id !== agent.id);
             return [agent, ...rest];
           });
-          if (!followUp && !id) setTaskText('');
+          if (!paired && !followUp && !id) setTaskText('');
         },
       });
 
       const result = paired
         ? await runBridge({
             task: prompt, repoUrl: cursorRepoUrl, token: ghToken.trim(),
-            model: relayModel.trim(), signal: ctrl.signal, log: addLog, dispatch,
+            resume: session ?? undefined,
+            checkpoint: (agentId, pr) => {
+              if (!ctrl.signal.aborted) setSession({agentId, pr, repo: cursorRepoUrl, task: prompt});
+            },
+            say: (who, message) => { if (!ctrl.signal.aborted) say(who, message); },
+            additions: () => extras.current,
+            delivered: count => {
+              sentCount.current = count;
+              setPending(extras.current.length - count);
+            },
+            model, signal: ctrl.signal, log: addLog, dispatch,
           })
         : await dispatch(prompt, followUp ? cursorAgent?.id : undefined);
       if (abortRef.current !== ctrl) return;
 
+      if (paired && !ctrl.signal.aborted) say('工房', result.errored ? '施工失败，接力停止' : '复核完成，等待手动验收');
       setCursorAgent(result.agent);
       setCursorBranches(result.branches);
       setAgentSummary(result.summary);
@@ -632,6 +677,10 @@ export default function WorkshopPage() {
       }
     } catch (e) {
       if (abortRef.current !== ctrl) return;
+      if (paired && !ctrl.signal.aborted) {
+        say('工房', e instanceof Error ? e.message : String(e));
+        if (!session) setDraft(old => old || [prompt, ...extras.current].join('\n'));
+      }
       if ((e as { name?: string }).name !== 'AbortError') {
         addLog(`发生错误: ${e instanceof Error ? e.message : String(e)}`, 'error');
         setRunState('error');
@@ -639,6 +688,11 @@ export default function WorkshopPage() {
         setRunState('idle');
       }
     } finally {
+      if (relayController.current === ctrl) {
+        relayController.current = null;
+        setLive(false);
+        if (ctrl.signal.aborted) say('工房', '接力已停止，云端任务可能仍在执行');
+      }
       if (abortRef.current === ctrl) abortRef.current = null;
     }
   }
@@ -862,7 +916,7 @@ export default function WorkshopPage() {
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-4 px-3 py-4 md:px-6">
-          <EngineSwitch engine={engine} onChange={switchEngine} />
+          {!live && <EngineSwitch engine={engine} onChange={switchEngine} />}
 
           {engine === 'cursor' ? (
             <CursorSetupCard
@@ -901,19 +955,55 @@ export default function WorkshopPage() {
           {engine === 'cursor' && !directGrok && (
             <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
               <label className="flex items-center gap-2">
-                <input type="checkbox" checked={relay} disabled={runState === 'running'}
+                <input type="checkbox" checked={relay} disabled={live || runState === 'running'}
                   onChange={e => setRelay(e.target.checked)} />
                 Codex × Cursor 自动接力
               </label>
               {relay && <>
-                <p className="text-xs">仅限 Android 新任务。请先登录聊天订阅，选择 Agent 并开启自动创建 PR。任务与补丁发给 Codex，计划与意见发给 Cursor。最多 3 次 Cursor 运行、4 次订阅请求，可能计费。请保持工房打开，切换任务会中断接力。合并需手动操作。</p>
+                <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>
                 <input className="w-full rounded border p-2" value={relayModel}
-                  aria-label="订阅模型 ID" placeholder="聊天中可用的订阅模型 ID"
+                  aria-label="订阅模型 ID" placeholder={settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel ? '沿用 Worker · ' + settings.workshopModel : '聊天中可用的订阅模型 ID'}
                   onChange={e => setRelayModel(e.target.value)} />
                 <input className="w-full rounded border p-2" type="password" autoComplete="off"
                   aria-label="接力 GitHub Token" placeholder="GitHub Token（需读取 PR）"
                   value={ghToken} onChange={e => setGhToken(e.target.value)} />
-                {runState === 'running' && <button onClick={handleStop}>停止接力（已派发的云任务继续）</button>}
+                <select className="w-full rounded border p-2" aria-label="Cursor 模型"
+                  value={cursorModelId} disabled={runState === 'running'} onChange={e => setCursorModelId(e.target.value)}>
+                  <option value="">Cursor 默认模型</option>
+                  {cursorModels.map(m => <option key={m.id} value={m.id}>{m.displayName || m.id}</option>)}
+                </select>
+                <div ref={feed} role="log" aria-label="工房对话"
+                  className="max-h-[42dvh] min-h-24 space-y-3 overflow-y-auto rounded-xl bg-white/60 p-2">
+                  {!lines.length && <p className="p-3 text-xs text-ink-500">说说想改什么。Codex 拆解任务，Cursor 动手，Codex 复核。随时可以插话。</p>}
+                  {lines.map(({who, text}, i) => who === '工房'
+                    ? <p key={i} className="break-words text-center text-xs text-ink-500">{text}</p>
+                    : <div key={i} className={'max-w-[94%] rounded-xl px-3 py-2 ' +
+                       (who === '我' ? 'ml-auto bg-emerald-50' : who === 'Cursor' ? 'bg-sky-50' : 'bg-violet-50')}>
+                        <strong className="text-xs">{who}</strong>
+                        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
+                      </div>)}
+                </div>
+                {session && <a className="block text-xs underline" target="_blank" rel="noopener noreferrer" href={session.pr}>查看 PR #{session.pr.split('/').pop()}</a>}
+                {pending > 0 && <p className="text-xs">还有 {pending} 条补充等待 Cursor 完成本轮交接</p>}
+                <textarea className="w-full rounded-xl border p-2" rows={2} value={draft}
+                  onChange={e => setDraft(e.target.value)} aria-label="工房消息"
+                  placeholder={live ? '插一句，下一次交接生效…' : session ? '继续这个 PR…' : '交给他们的任务…'} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" className="btn-primary" disabled={live ? !draft.trim() : !cursorReady || runState === 'running' || (!draft.trim() && !(session && pending))}
+                    onClick={() => {
+                      if (!live) { void handleRunCursor(false); return; }
+                      if (!relayController.current || relayController.current.signal.aborted || !draft.trim()) return;
+                      extras.current.push(draft.trim());
+                      setPending(extras.current.length - sentCount.current);
+                      say('我', draft.trim());
+                      setDraft('');
+                    }}>{live ? '插一句' : session ? '继续本任务' : '开始对话'}</button>
+                  {live && <button type="button" className="btn-secondary" onClick={handleStop}>停止接力</button>}
+                  {!live && lines.length > 0 && <button type="button" className="btn-secondary"
+                    onClick={() => { setLines([]); setSession(null); setPending(0); extras.current = []; }}>新任务</button>}
+                </div>
+                {!cursorReady && <p className="text-xs">请先连接 Cursor Cloud 并填写仓库。</p>}
+                <p className="text-xs">每次启动最多 3 轮，保持工房打开。停止只中断本机接力，云端任务需单独取消。</p>
               </>}
             </div>
           )}
@@ -931,7 +1021,7 @@ export default function WorkshopPage() {
           )}
 
           {/* Cursor Cloud Agents 列表（可多开，云端后台跑） */}
-          {engine === 'cursor' && cursorMe && !directGrok && (
+          {engine === 'cursor' && cursorMe && !directGrok && !live && (
             <CursorAgentsCard
               agents={cursorAgentList}
               runs={cursorRunByAgent}
@@ -951,7 +1041,7 @@ export default function WorkshopPage() {
           )}
 
           {/* 任务输入卡片 */}
-          {((engine === 'local' && isConnected) || (engine === 'cursor' && cursorReady)) && (
+          {((engine === 'local' && isConnected) || (engine === 'cursor' && cursorReady && (!relay || directGrok))) && (
             <TaskCard
               task={taskText}
               onTaskChange={setTaskText}
@@ -989,7 +1079,7 @@ export default function WorkshopPage() {
           )}
 
           {/* Cursor 结果 */}
-          {engine === 'cursor' && !directGrok && cursorAgent && runState !== 'running' && (
+          {engine === 'cursor' && !directGrok && !relay && cursorAgent && runState !== 'running' && (
             <CursorResultCard
               agent={cursorAgent}
               summary={agentSummary}
