@@ -48,6 +48,7 @@ import { trimHistoryForContext } from './history-window';
 import { assertChatMessageSize, formatStorageError } from './storage-guards';
 import { afterkiss } from './afterkiss';
 import {
+  CHATGPT_SUBSCRIPTION_SOURCE,
   freezeTurnRoute,
   snapshotConversationRoute,
 } from './chatgpt-subscription/source';
@@ -1042,7 +1043,9 @@ async function streamAssistant(args: {
   if (settings.workshopHandoffEnabled && convId && finalStatus === 'done') {
     try {
       const workerModel =
-        settings.workshopModel || settings.defaultModel || model;
+        settings.workshopEndpointId === CHATGPT_SUBSCRIPTION_SOURCE
+          ? settings.workshopModel || ''
+          : settings.workshopModel || settings.defaultModel || model;
       const enqueued = await enqueueTasksFromAssistant({
         assistantText: artifactClean,
         conversationId: convId,

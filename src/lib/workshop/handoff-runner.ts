@@ -1,3 +1,4 @@
+import { CHATGPT_SUBSCRIPTION_SOURCE } from '../chatgpt-subscription/source';
 /**
  * Serial CLWD handoff job runner.
  *
@@ -66,6 +67,8 @@ export async function pumpHandoffQueue(
       const job = await nextQueuedJob(seed);
       if (!job) break;
       await executeJob(job);
+      // Waiting for configuration leaves the job queued. Resume on settings change.
+      if ((await db.handoffJobs.get(job.id))?.status === 'queued') break;
     }
   } finally {
     runningConversations.delete(seed);
@@ -86,13 +89,16 @@ async function executeJob(job: HandoffJob): Promise<void> {
   }
 
   const settings = await getSettings();
-  const endpointId =
-    settings.workshopEndpointId || settings.defaultEndpointId;
-  const model =
-    job.dispatch.model ||
-    settings.workshopModel ||
-    settings.defaultModel ||
-    '';
+  const subscription = job.dispatch.account === CHATGPT_SUBSCRIPTION_SOURCE;
+  const configured = settings.workshopEndpointId || settings.defaultEndpointId;
+  const endpointId = subscription ? CHATGPT_SUBSCRIPTION_SOURCE : configured;
+  if (subscription !== (configured === CHATGPT_SUBSCRIPTION_SOURCE)) {
+    await markJobFailed(job.id, '派发后已切换额度来源，请重新派发，避免旧任务使用不同额度');
+    return;
+  }
+  const model = subscription
+    ? job.dispatch.model || (configured === CHATGPT_SUBSCRIPTION_SOURCE ? settings.workshopModel : '')
+    : job.dispatch.model || settings.workshopModel || settings.defaultModel;
 
   if (!endpointId || !model) {
     await updateJob(job.id, (j) =>
@@ -105,8 +111,8 @@ async function executeJob(job: HandoffJob): Promise<void> {
     return;
   }
 
-  const endpoint = await db.endpoints.get(endpointId);
-  if (!endpoint) {
+  const endpoint = subscription ? null : await db.endpoints.get(endpointId);
+  if (endpoint === undefined) {
     await markJobFailed(job.id, 'worker endpoint 不存在');
     return;
   }

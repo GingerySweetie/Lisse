@@ -1,3 +1,5 @@
+import { runSubscriptionToolLoop } from '../chatgpt-subscription/tool-loop';
+import { streamChatGptResponses } from '../../api/chatgpt-responses';
 /**
  * Shared workshop agent runner — used by Workshop page and CLWD handoff jobs.
  */
@@ -29,7 +31,8 @@ export interface WorkshopRunResult {
 }
 
 export async function runWorkshopAgent(opts: {
-  endpoint: Endpoint;
+  /** null explicitly selects the native Codex subscription. */
+  endpoint: Endpoint | null;
   model: string;
   taskText: string;
   cfg: GitHubConfig;
@@ -72,8 +75,7 @@ export async function runWorkshopAgent(opts: {
 
   let summary = '';
 
-  const result = await runToolLoop({
-    endpoint: opts.endpoint,
+  const common: Omit<Parameters<typeof runToolLoop>[0], 'endpoint'> = {
     model: opts.model,
     initialTurns,
     tools: workshopTools,
@@ -89,7 +91,14 @@ export async function runWorkshopAgent(opts: {
         }
       },
     },
-  });
+  };
+  const result = opts.endpoint === null
+    ? await runSubscriptionToolLoop({
+        ...common,
+        stream: streamChatGptResponses,
+        lookupTool: (tools, name) => tools.find(t => t.def.name === name),
+      })
+    : await runToolLoop({ ...common, endpoint: opts.endpoint });
 
   const stagedChanges: StagedChange[] = Array.from(staged.entries()).map(
     ([path, v]) => ({ path, content: v.content, reason: v.reason }),
