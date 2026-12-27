@@ -72,7 +72,7 @@ export async function runBridge(b: Bridge) {
     b.signal.throwIfAborted();
     const sent = b.additions().length;
     b.say('工房', 'Cursor 正在施工 · 第 ' + (round + 1) + ' 轮');
-    const result = await b.dispatch(task() + prompt + '\n仅在本任务独立分支工作，推送到同一 PR，运行相关测试。禁止合并、发布或读取秘密。', agentId);
+    const result = await b.dispatch(task() + prompt + '\n请直接回复 Codex，说明改了什么、测试结果和仍需核对的问题。仅在本任务独立分支工作，推送到同一 PR，运行相关测试。禁止合并、发布或读取秘密。', agentId);
     b.signal.throwIfAborted();
     b.say('Cursor', result.errorMessage || result.summary || '已结束本轮任务');
     if (result.errored) return result;
