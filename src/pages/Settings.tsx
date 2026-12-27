@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import ChatGptAuth, { isChatGptAuthAvailable, type ChatGptModelOption } from '../lib/native/chatgpt-auth';
+import { CHATGPT_SUBSCRIPTION_SOURCE } from '../lib/chatgpt-subscription/source';
+import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Plus, Pencil, Trash2, CheckCircle2, XCircle, ChevronLeft, Brain, Bell, FlaskConical, Plane, BookOpen, CalendarDays } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -143,8 +145,30 @@ function ClawdPetSettings() {
 }
 
 function WorkshopHandoffSettings() {
+  const [catalog, setCatalog] = useState<ChatGptModelOption[]>([]);
+  const [notice, setNotice] = useState('');
+  const [reload, setReload] = useState(0);
   const settings = useLiveQuery(() => getSettings(), [], null);
   const endpoints = useLiveQuery(() => db.endpoints.toArray(), [], []);
+
+  const codex = settings?.workshopEndpointId === CHATGPT_SUBSCRIPTION_SOURCE;
+  const enabled = settings?.workshopHandoffEnabled;
+  useEffect(() => {
+    if (!enabled || !codex) return;
+    let active = true;
+    setCatalog([]);
+    setNotice('正在读取订阅模型…');
+    void (async () => {
+      if (!isChatGptAuthAvailable()) throw new Error('请使用 Android APK');
+      const status = await ChatGptAuth.getStatus();
+      if (!status.signedIn) throw new Error('请先登录 ChatGPT 订阅，再刷新');
+      const { models } = await ChatGptAuth.listModels();
+      if (!active) return;
+      setCatalog(models);
+      setNotice(models.length ? '' : '没有可列出的订阅模型');
+    })().catch(err => { if (active) setNotice(String(err)); });
+    return () => { active = false; };
+  }, [enabled, codex, reload]);
 
   if (!settings) return null;
   const s = settings;
@@ -203,6 +227,7 @@ function WorkshopHandoffSettings() {
               className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm"
             >
               <option value="">使用默认 endpoint</option>
+              <option value={CHATGPT_SUBSCRIPTION_SOURCE}>Codex · ChatGPT 订阅额度</option>
               {(endpoints ?? []).map((ep) => (
                 <option key={ep.id} value={ep.id}>
                   {ep.name}
@@ -211,20 +236,26 @@ function WorkshopHandoffSettings() {
             </select>
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            <span className="text-xs font-medium text-ink-500">Worker 模型（建议便宜模型）</span>
+            <span className="text-xs font-medium text-ink-500">{codex ? 'Codex 订阅模型' : 'Worker 模型（建议便宜模型）'}</span>
             <select
               value={s.workshopModel ?? ''}
               onChange={(e) => update({ workshopModel: e.target.value || null })}
               className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm"
             >
-              <option value="">使用默认模型</option>
-              {models.map((m) => (
+              <option value="" disabled={codex}>{codex ? '请选择订阅模型' : '使用默认模型'}</option>
+              {codex && s.workshopModel && !catalog.some(m => m.slug === s.workshopModel) &&
+                <option value={s.workshopModel}>{s.workshopModel}</option>}
+              {codex ? catalog.map(m => <option key={m.slug} value={m.slug}>{m.displayName}</option>) : models.map((m) => (
                 <option key={m} value={m}>
                   {m}
                 </option>
               ))}
             </select>
           </label>
+          {codex && <div className="text-xs text-ink-600 md:col-span-2">
+            <p>派发任务使用当前 ChatGPT 登录的订阅额度，失败不会切换到 API。{notice}</p>
+            <button type="button" className="btn-secondary mt-2" onClick={() => setReload(n => n + 1)}>刷新订阅模型</button>
+          </div>}
         </div>
       )}
     </section>
