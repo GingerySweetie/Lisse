@@ -1000,7 +1000,9 @@ export default function WorkshopPage() {
 
           {(relay || duo) && (
             <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
-                {duo ? <p className="text-sm"><strong>Codex ↔ Grok · 自动对话</strong><br/>使用现有 xAI Key 和 ChatGPT 订阅。源码与修改会发给模型，按账户实际计费。只在本机暂存，确认后提交到新分支。</p> : <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>}
+                {duo ? <p className="text-sm"><strong>Codex ↔ Grok · 项目群聊</strong><br/>使用现有 xAI Key 和 ChatGPT 订阅。源码与修改会发给模型，按账户实际计费。项目与暂存修改保存在本机，双方都能动手，由另一方复核。</p> : <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>}
+                <details className="space-y-2" open={!duo || !(relayModel.trim() || (settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel))}>
+                <summary className="cursor-pointer py-1 text-xs">模型与接力设置 · {cursorModelId || (duo ? 'Grok' : 'Cursor')}</summary>
                 <input className="w-full rounded border p-2" value={relayModel}
                   aria-label="订阅模型 ID" placeholder={settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel ? '沿用 Worker · ' + settings.workshopModel : '聊天中可用的订阅模型 ID'}
                   onChange={e => setRelayModel(e.target.value)} />
@@ -1012,6 +1014,7 @@ export default function WorkshopPage() {
                   <option value="">{duo ? '请选择 Grok 模型' : 'Cursor 默认模型'}</option>
                   {cursorModels.map(m => <option key={m.id} value={m.id}>{m.displayName || m.id}</option>)}
                 </select>
+                </details>
                 <BackgroundWorkshop key={mode} config={{
                   grok: duo,
                   repo: toGithubRepoUrl(repoInput)?.replace('https://github.com/', '') ?? '',
@@ -1386,7 +1389,7 @@ function GitHubSetupCard({
 
 function EngineSwitch({mode, onChange}: {mode: Mode; onChange: (mode: Mode) => void}) {
   const modes: [Mode, string, string][] = [
-    ['duo', 'Codex ↔ Grok', '后台对话 · 复用 xAI Key'],
+    ['duo', 'Codex ↔ Grok', '项目群聊 · 双向协作'],
     ['relay', 'Codex ↔ Cursor', '自动对话 · 派工、复核、返工'],
     ['cursor', 'Cursor Cloud', '单独派给 Cursor'],
     ['local', '本地 Agent', '用已配置的 API'],

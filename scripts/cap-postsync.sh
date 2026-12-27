@@ -30,6 +30,8 @@ rm -f "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/MainActivity.java" \
       "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/"*.java \
       "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/"*.kt 2>/dev/null || true
 cp -r "$OVERLAY_DIR/app/src/main/java/." "$ANDROID_DIR/app/src/main/java/"
+mkdir -p "$ANDROID_DIR/app/src/test/java"
+cp -r "$OVERLAY_DIR/app/src/test/java/." "$ANDROID_DIR/app/src/test/java/"
 
 # 1b. Copy overlay res/ — custom adaptive icon (wisteria mark) and
 #     splash drawable replace Capacitor's stock assets.
@@ -255,7 +257,9 @@ if "appAuthRedirectScheme" not in src:
     )
 
 # Kotlin stdlib + localbroadcastmanager (used by BillSnifferPlugin).
-kotlin_block = """    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+kotlin_block = """    testImplementation 'org.json:json:20240303'
+    testImplementation 'junit:junit:4.13.2'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
     implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.1.0'
     implementation 'androidx.documentfile:documentfile:1.1.0'
 """

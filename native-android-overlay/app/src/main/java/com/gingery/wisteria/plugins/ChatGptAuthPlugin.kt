@@ -295,7 +295,7 @@ class ChatGptAuthPlugin : Plugin() {
 
     @PluginMethod
     fun workshopStatus(call: PluginCall) {
-        val state = WorkshopService.snapshot()
+        val state = WorkshopService.snapshot(context)
         state.put("quota", ChatGptResponsesClient.quota)
         call.resolve(state)
     }
@@ -303,9 +303,17 @@ class ChatGptAuthPlugin : Plugin() {
     @PluginMethod
     fun workshopNote(call: PluginCall) {
         try {
-            WorkshopService.add(call.getString("text") ?: "")
+            WorkshopService.add(call.getString("text") ?: "",call.getString("roomId") ?: "")
             call.resolve()
         } catch (_: Exception) { call.reject("补充未送达，请检查运行状态和字数") }
+    }
+
+    @PluginMethod
+    fun workshopControl(call: PluginCall) {
+        try {
+            WorkshopService.control(context,call.getString("op") ?: "",call.getString("roomId") ?: "")
+            call.resolve()
+        } catch (_: Exception) { call.reject("操作未完成，请检查项目是否还在运行") }
     }
 
     @PluginMethod
