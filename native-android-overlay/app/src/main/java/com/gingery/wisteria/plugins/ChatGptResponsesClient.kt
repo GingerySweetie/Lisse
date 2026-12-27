@@ -109,6 +109,12 @@ class ChatGptResponsesClient {
                 requestId(conn),
             )
         }
+        val observed = JSONObject()
+        for (name in listOf("primary","secondary")) {
+            val pct = conn.getHeaderField("x-codex-$name-used-percent")?.toDoubleOrNull() ?: continue
+            if (pct in 0.0..100.0) observed.put(name,100.0 - pct)
+        }
+        if (observed.length() > 0) quota = observed.put("at",System.currentTimeMillis())
         val reader = BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8))
         val data = StringBuilder()
         try {
@@ -171,6 +177,7 @@ class ChatGptResponsesClient {
     ) : IllegalStateException("Responses HTTP $status ${errorCode ?: ""}".trim())
 
     companion object {
+        @Volatile var quota: JSONObject? = null
         const val API_BASE = "https://api.openai.com/v1"
 
         fun extractErrorCode(body: String): String? {

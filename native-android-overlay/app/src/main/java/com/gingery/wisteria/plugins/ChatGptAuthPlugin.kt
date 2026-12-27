@@ -32,7 +32,7 @@ class ChatGptAuthPlugin : Plugin() {
     private val loginBusy = AtomicBoolean(false)
     private val loginCancel = AtomicBoolean(false)
     private val loopback = ChatGptLoopbackServer()
-    private val refreshLock = Any()
+
     private val streams = ConcurrentHashMap<String, ChatGptResponsesClient.StreamSession>()
 
     @PluginMethod
@@ -152,6 +152,8 @@ class ChatGptAuthPlugin : Plugin() {
 
     @PluginMethod
     fun signOut(call: PluginCall) {
+        WorkshopService.stop()
+        ChatGptResponsesClient.quota = null
         io.execute {
             try {
                 val rec = store.load()
@@ -281,38 +283,35 @@ class ChatGptAuthPlugin : Plugin() {
         return callbackClientId
     }
 
-    private fun requireAccessToken(): String {
-        synchronized(refreshLock) {
-            val rec = store.load() ?: throw IllegalStateException("尚未登录 ChatGPT 订阅")
-            if (!rec.planUsageEnabled) {
-                throw IllegalStateException("当前登录未授予 ChatGPT 订阅用量权限")
-            }
-            val freshEnough = rec.accessToken.isNotBlank() &&
-                rec.expiresAtMs - System.currentTimeMillis() > 60_000
-            if (freshEnough) return rec.accessToken
-            if (rec.refreshToken.isBlank() || rec.clientId.isBlank()) {
-                throw IllegalStateException("授权已过期，请重新登录 ChatGPT")
-            }
-            return try {
-                val tokens = oauth.refresh(oauth.discover(), rec.clientId, rec.refreshToken)
-                val next = rec.copy(
-                    accessToken = tokens.accessToken,
-                    refreshToken = tokens.refreshToken.ifBlank { rec.refreshToken },
-                    idToken = tokens.idToken.ifBlank { rec.idToken },
-                    expiresAtMs = System.currentTimeMillis() + tokens.expiresInSec * 1000,
-                    scopes = if (tokens.scopes.isNotEmpty()) tokens.scopes else rec.scopes,
-                    savedAtMs = System.currentTimeMillis(),
-                )
-                store.save(next)
-                next.accessToken
-            } catch (e: ChatGptOAuthClient.TokenHttpException) {
-                if (ChatGptOAuthClient.isTerminalRefreshError(e.errorCode)) {
-                    store.clearTokens()
-                    throw IllegalStateException("授权已过期，请重新登录 ChatGPT")
-                }
-                throw e
-            }
-        }
+    private fun requireAccessToken() = planAccessToken(store, oauth)
+
+    @PluginMethod
+    fun startWorkshop(call: PluginCall) {
+        try {
+            WorkshopService.launch(context, JSONObject(call.data.toString()))
+            call.resolve()
+        } catch (_: Exception) { call.reject("后台任务已存在或系统禁止启动，请在前台重试") }
+    }
+
+    @PluginMethod
+    fun workshopStatus(call: PluginCall) {
+        val state = WorkshopService.snapshot()
+        state.put("quota", ChatGptResponsesClient.quota)
+        call.resolve(state)
+    }
+
+    @PluginMethod
+    fun workshopNote(call: PluginCall) {
+        try {
+            WorkshopService.add(call.getString("text") ?: "")
+            call.resolve()
+        } catch (_: Exception) { call.reject("补充未送达，请检查运行状态和字数") }
+    }
+
+    @PluginMethod
+    fun stopWorkshop(call: PluginCall) {
+        WorkshopService.stop()
+        call.resolve()
     }
 
     private fun mapNativeError(e: Exception): String {
@@ -415,3 +414,39 @@ class ChatGptAuthPlugin : Plugin() {
         private const val DEFAULT_TIMEOUT_MS = 5 * 60_000
     }
 }
+
+private val refreshLock = Any()
+internal fun planAccessToken(store: ChatGptCredentialStore, oauth: ChatGptOAuthClient): String {
+        synchronized(refreshLock) {
+            val rec = store.load() ?: throw IllegalStateException("尚未登录 ChatGPT 订阅")
+            if (!rec.planUsageEnabled) {
+                throw IllegalStateException("当前登录未授予 ChatGPT 订阅用量权限")
+            }
+            val freshEnough = rec.accessToken.isNotBlank() &&
+                rec.expiresAtMs - System.currentTimeMillis() > 60_000
+            if (freshEnough) return rec.accessToken
+            if (rec.refreshToken.isBlank() || rec.clientId.isBlank()) {
+                throw IllegalStateException("授权已过期，请重新登录 ChatGPT")
+            }
+            return try {
+                val tokens = oauth.refresh(oauth.discover(), rec.clientId, rec.refreshToken)
+                val next = rec.copy(
+                    accessToken = tokens.accessToken,
+                    refreshToken = tokens.refreshToken.ifBlank { rec.refreshToken },
+                    idToken = tokens.idToken.ifBlank { rec.idToken },
+                    expiresAtMs = System.currentTimeMillis() + tokens.expiresInSec * 1000,
+                    scopes = if (tokens.scopes.isNotEmpty()) tokens.scopes else rec.scopes,
+                    savedAtMs = System.currentTimeMillis(),
+                )
+                store.save(next)
+                next.accessToken
+            } catch (e: ChatGptOAuthClient.TokenHttpException) {
+                if (ChatGptOAuthClient.isTerminalRefreshError(e.errorCode)) {
+                    store.clearTokens()
+                    throw IllegalStateException("授权已过期，请重新登录 ChatGPT")
+                }
+                throw e
+            }
+        }
+    }
+
