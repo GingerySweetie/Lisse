@@ -95,6 +95,19 @@ interface StagedChange {
 type ActiveTab = 'changes' | 'beauty' | 'cost';
 type RunState = 'idle' | 'running' | 'done' | 'error';
 type Engine = 'local' | 'cursor';
+type Mode = Engine | 'relay' | 'grok';
+const MODE_KEY = 'workshop_mode_v2';
+const GROK_KEY = 'workshop_grok_api_key';
+function initialMode(): Mode {
+  const mode = localStorage.getItem(MODE_KEY);
+  if (mode === 'grok' || mode === 'cursor' || mode === 'relay' || mode === 'local') return mode;
+  return localStorage.getItem(ENGINE_KEY) === 'local' ? 'local' : 'relay';
+}
+function keyFor(mode: Mode) {
+  const legacy = normalizeCursorApiKey(getStoredCursorApiKey());
+  if (mode === 'grok') return localStorage.getItem(GROK_KEY) || (isXaiApiKey(legacy) ? legacy : '');
+  return isXaiApiKey(legacy) ? '' : legacy;
+}
 
 // ─── Constants ──────────────────────────────────────────────────────
 
@@ -128,11 +141,10 @@ export default function WorkshopPage() {
     getSettings().then(setSettings);
   }, []);
 
-  // 引擎：本地 Agent（自有 endpoint）或 Cursor Cloud（走 Cursor 额度）
-  const [engine, setEngine] = useState<Engine>(() => {
-    const v = localStorage.getItem(ENGINE_KEY);
-    return v === 'cursor' ? 'cursor' : 'local';
-  });
+  const [mode, setMode] = useState<Mode>(initialMode);
+  const engine: Engine = mode === 'local' ? 'local' : 'cursor';
+  const relay = mode === 'relay';
+  const directGrok = mode === 'grok';
 
   // GitHub 配置
   const [ghToken, setGhToken] = useState(() => localStorage.getItem(GH_TOKEN_KEY) ?? '');
@@ -144,7 +156,7 @@ export default function WorkshopPage() {
   const [connectError, setConnectError] = useState('');
 
   // Cursor Cloud 配置
-  const [cursorKey, setCursorKey] = useState(() => getStoredCursorApiKey());
+  const [cursorKey, setCursorKey] = useState(() => keyFor(mode));
   const [cursorBase, setCursorBase] = useState(() => getStoredCursorApiBase());
   const [cursorMe, setCursorMe] = useState<CursorMe | null>(null);
   const [cursorModels, setCursorModels] = useState<CursorModel[]>([]);
@@ -153,8 +165,8 @@ export default function WorkshopPage() {
   const [cursorError, setCursorError] = useState('');
   const [autoCreatePR, setAutoCreatePR] = useState(true);
   const [backgroundBusy, setBackgroundBusy] = useState(false);
-  const [relay, setRelay] = useState(() => localStorage.getItem('workshop_relay_open') === '1');
   const [lines, setLines] = useState<RelayLine[]>([]);
+
   const [live, setLive] = useState(false);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(0);
@@ -241,9 +253,21 @@ export default function WorkshopPage() {
   const cursorRepoUrl =
     toGithubRepoUrl(repoInfo?.fullName ?? '') ?? toGithubRepoUrl(repoInput);
 
-  function switchEngine(next: Engine) {
-    setEngine(next);
-    localStorage.setItem(ENGINE_KEY, next);
+  function switchEngine(next: Mode) {
+    if (next === mode || runState === 'running' || cursorConnecting || live) return;
+    if (directGrok !== (next === 'grok')) {
+      setRunState('idle');
+      handleCursorDisconnect();
+      setCursorModelId('');
+      setCursorKey(keyFor(next));
+      setRepoInfo(null);
+      setGhConfig(null);
+      setFileTree([]);
+    }
+    setCursorError('');
+    if (next === 'relay') setLogs([]);
+    setMode(next);
+    localStorage.setItem(MODE_KEY, next);
   }
 
   // ── Cursor API 连接 ────────────────────────────────────────────────
@@ -294,9 +318,18 @@ export default function WorkshopPage() {
     const key = normalizeCursorApiKey(cursorKey);
     try {
       if (key !== cursorKey) setCursorKey(key);
-      setStoredCursorApiKey(key);
+      if (directGrok !== isXaiApiKey(key)) {
+        throw new Error(directGrok ? 'Grok 直连需要 xAI Key' : '这里需要 Cursor Cloud 的 Key。xAI Key 只能用于 Grok 直连。');
+      }
+      if (directGrok) localStorage.setItem(GROK_KEY, key);
+      else {
+        if (isXaiApiKey(normalizeCursorApiKey(getStoredCursorApiKey())) && !localStorage.getItem(GROK_KEY)) {
+          localStorage.setItem(GROK_KEY, normalizeCursorApiKey(getStoredCursorApiKey()));
+        }
+        setStoredCursorApiKey(key);
+      }
       setStoredCursorApiBase(cursorBase.trim());
-      if (isXaiApiKey(key)) {
+      if (directGrok) {
         await connectXaiKey(key);
         return;
       }
@@ -420,7 +453,7 @@ export default function WorkshopPage() {
   // ── 运行 Agent ─────────────────────────────────────────────────────
 
   async function handleRun(followUp = false) {
-    if (engine === 'cursor' && isXaiApiKey(cursorKey)) {
+    if (directGrok && isXaiApiKey(cursorKey)) {
       await handleRunXai();
       return;
     }
@@ -549,6 +582,7 @@ export default function WorkshopPage() {
   }
 
   async function handleRunCursor(followUp: boolean) {
+    if (directGrok || isXaiApiKey(normalizeCursorApiKey(cursorKey))) return;
     const paired = relay && !followUp;
     if (relayController.current) return;
     const prompt = paired ? (session?.task || draft.trim()) : followUp ? followUpText.trim() : taskText.trim();
@@ -836,7 +870,7 @@ export default function WorkshopPage() {
   // ── 美化审查 ────────────────────────────────────────────────────────
 
   async function handleBeautyReview() {
-    const directGrok = isXaiApiKey(cursorKey);
+    const directGrok = mode === 'grok';
     const endpoint = directGrok
       ? xaiWorkshopEndpoint(cursorKey, cursorModels.map((m) => m.id))
       : activeEndpoint;
@@ -879,8 +913,8 @@ export default function WorkshopPage() {
   // ── Render ─────────────────────────────────────────────────────────
 
   const isConnected = !!ghConfig && !!repoInfo;
-  const cursorReady = !!cursorMe && !!cursorRepoUrl;
-  const directGrok = engine === 'cursor' && isXaiApiKey(cursorKey);
+  const cursorReady = !!cursorMe && !!cursorRepoUrl && directGrok === isXaiApiKey(normalizeCursorApiKey(cursorKey));
+
   // Cursor Cloud: allow dispatching another agent while one is being watched.
   // Grok keys run in the browser, one task at a time, same as the local engine.
   const canRun =
@@ -918,11 +952,19 @@ export default function WorkshopPage() {
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-4 px-3 py-4 md:px-6">
-          {!live && <EngineSwitch engine={engine} onChange={switchEngine} />}
+          {!live && <fieldset disabled={cursorConnecting || runState === 'running'}>
+            <EngineSwitch mode={mode} onChange={switchEngine} />
+          </fieldset>}
+          {relay && <div className="rounded-xl bg-sky-50 px-4 py-3 text-sm text-sky-900">
+            <strong>Codex ↔ Cursor · 自动对话</strong>
+            <p>你给一次目标，Codex 直接向 Cursor 派工。Cursor 回报修改与测试，Codex 看实际代码并回复，直到通过或达到轮数上限。</p>
+            {!cursorMe && <p className="mt-2 text-xs">请连接 Cursor Cloud。Grok 直连的 Key 不能启动 Cursor，工房不会自动换引擎。</p>}
+          </div>}
 
           {engine === 'cursor' ? (
             <CursorSetupCard
-              key={cursorMe ? 'cursor-on' : 'cursor-off'}
+              grokKey={directGrok}
+              key={mode + (cursorMe ? '-on' : '-off')}
               apiKey={cursorKey}
               onApiKeyChange={setCursorKey}
               apiBase={cursorBase}
@@ -954,14 +996,9 @@ export default function WorkshopPage() {
             />
           )}
 
-          {engine === 'cursor' && !directGrok && (
+          {relay && (
             <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={relay} disabled={live || runState === 'running'}
-                  onChange={e => { setRelay(e.target.checked); localStorage.setItem('workshop_relay_open',e.target.checked ? '1' : '0'); }} />
-                Codex × Cursor 自动接力
-              </label>
-              {relay && <>
+              <>
                 <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>
                 <input className="w-full rounded border p-2" value={relayModel}
                   aria-label="订阅模型 ID" placeholder={settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel ? '沿用 Worker · ' + settings.workshopModel : '聊天中可用的订阅模型 ID'}
@@ -979,7 +1016,7 @@ export default function WorkshopPage() {
                   token: ghToken.trim(), key: normalizeCursorApiKey(cursorKey),
                   model: relayModel.trim() || (settings?.workshopEndpointId === 'chatgpt-subscription' ? settings.workshopModel : '') || '',
                   cursorModel: cursorModelId,
-                }} ready={!!cursorMe && resolveCursorApiBase(cursorBase) === 'https://api.cursor.com'}
+                }} ready={cursorReady && resolveCursorApiBase(cursorBase) === 'https://api.cursor.com'}
                   foreground={live || runState === 'running'} onBusy={setBackgroundBusy} />
                 <strong className="block text-xs">前台接力 · 请保持工房打开</strong>
                 <div ref={feed} role="log" aria-label="工房对话"
@@ -989,7 +1026,7 @@ export default function WorkshopPage() {
                     ? <p key={i} className="break-words text-center text-xs text-ink-500">{text}</p>
                     : <div key={i} className={'max-w-[94%] rounded-xl px-3 py-2 ' +
                        (who === '我' ? 'ml-auto bg-emerald-50' : who === 'Cursor' ? 'bg-sky-50' : 'bg-violet-50')}>
-                        <strong className="text-xs">{who}</strong>
+                        <strong className="text-xs">{who === 'Codex' ? 'Codex → Cursor' : who === 'Cursor' ? 'Cursor → Codex' : who}</strong>
                         <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
                       </div>)}
                 </div>
@@ -1346,53 +1383,28 @@ function GitHubSetupCard({
   );
 }
 
-function EngineSwitch({
-  engine,
-  onChange,
-}: {
-  engine: Engine;
-  onChange: (e: Engine) => void;
-}) {
-  return (
-    <div className="workshop-card">
-      <div className="flex items-center gap-2 mb-2">
-        <Sparkles size={14} className="text-amber-600" />
-        <span className="text-sm font-medium text-ink-700">炼制引擎</span>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => onChange('local')}
-          className={`rounded-xl px-3 py-2.5 text-left text-sm transition ring-1 ${
-            engine === 'local'
-              ? 'bg-amber-50 text-amber-900 ring-amber-200'
-              : 'bg-ink-50/50 text-ink-600 ring-lavender-100 hover:bg-lavender-50'
-          }`}
-        >
-          <div className="font-medium">本地 Agent</div>
-          <div className="mt-0.5 text-[11px] opacity-70">用你配置的 endpoint，本地改文件再提交</div>
-        </button>
-        <button
-          type="button"
-          onClick={() => onChange('cursor')}
-          className={`rounded-xl px-3 py-2.5 text-left text-sm transition ring-1 ${
-            engine === 'cursor'
-              ? 'bg-sky-50 text-sky-900 ring-sky-200'
-              : 'bg-ink-50/50 text-ink-600 ring-lavender-100 hover:bg-lavender-50'
-          }`}
-        >
-          <div className="flex items-center gap-1.5 font-medium">
-            <Cloud size={14} />
-            Cursor Cloud
-          </div>
-          <div className="mt-0.5 text-[11px] opacity-70">走 Cursor 额度，云端施工并开 PR</div>
-        </button>
-      </div>
+function EngineSwitch({mode, onChange}: {mode: Mode; onChange: (mode: Mode) => void}) {
+  const modes: [Mode, string, string][] = [
+    ['relay', 'Codex ↔ Cursor', '自动对话 · 派工、复核、返工'],
+    ['cursor', 'Cursor Cloud', '单独派给 Cursor'],
+    ['local', '本地 Agent', '用已配置的 API'],
+    ['grok', 'Grok 直连', '单独使用 xAI Key'],
+  ];
+  return <div className="workshop-card">
+    <div className="mb-2 flex items-center gap-2"><Sparkles size={14} />炼制引擎</div>
+    <div className="grid grid-cols-2 gap-2">
+      {modes.map(([id,title,detail]) => <button key={id} type="button" aria-pressed={mode === id}
+        onClick={() => onChange(id)} className={'rounded-xl px-3 py-2.5 text-left text-sm ring-1 ' +
+          (mode === id ? 'bg-sky-50 text-sky-900 ring-sky-300' : 'text-ink-600 ring-lavender-100')}>
+        <div className="font-medium">{title}</div>
+        <div className="mt-1 text-[11px] opacity-80">{detail}</div>
+      </button>)}
     </div>
-  );
+  </div>;
 }
 
 function CursorSetupCard({
+  grokKey,
   apiKey,
   onApiKeyChange,
   apiBase,
@@ -1408,6 +1420,7 @@ function CursorSetupCard({
   onConnect,
   onDisconnect,
 }: {
+  grokKey: boolean;
   apiKey: string;
   onApiKeyChange: (v: string) => void;
   apiBase: string;
@@ -1425,7 +1438,7 @@ function CursorSetupCard({
 }) {
   const [showKey, setShowKey] = useState(false);
   const [collapsed, setCollapsed] = useState(!!me);
-  const grokKey = isXaiApiKey(apiKey);
+
   const needsProxyHint =
     !grokKey &&
     !!error &&
@@ -1467,7 +1480,7 @@ function CursorSetupCard({
                     type={showKey ? 'text' : 'password'}
                     value={apiKey}
                     onChange={(e) => onApiKeyChange(e.target.value)}
-                    placeholder="xai-… 直接炼制，或 cursor_…"
+                    placeholder={grokKey ? 'xai-…' : 'Cursor Cloud API Key'}
                     className="workshop-input flex-1"
                     autoComplete="off"
                   />
@@ -1486,11 +1499,7 @@ function CursorSetupCard({
                     </>
                   ) : (
                     <>
-                      Key 只存在浏览器本地。
-                      <code className="mx-1 rounded bg-ink-50 px-1">xai-</code>
-                      开头直接走 Grok 改仓库。
-                      <code className="mx-1 rounded bg-ink-50 px-1">cursor_</code>
-                      走 Cloud Agents。
+                      请使用有权启动 Cloud Agents 的 Cursor Key。仅保存在本机。
                     </>
                   )}
                 </p>

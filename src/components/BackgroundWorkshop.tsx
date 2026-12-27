@@ -89,7 +89,7 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
       <strong className="block">后台接力 · {status.running ? '运行中' : '独立新任务'}</strong>
       <p>使用 ChatGPT 订阅与 Cursor 官方直连。最多 3 轮、3 小时，手动合并。可锁屏或离开工房，系统终止进程后不会重发。记录仅在本次进程内保留。</p>
       {!!status.lines?.length && <div role="log" className="max-h-72 space-y-2 overflow-y-auto">
-        {status.lines.map((line,i) => <div className="rounded-lg bg-white/70 p-2" key={i}><strong>{line.who}</strong>
+        {status.lines.map((line,i) => <div className="rounded-lg bg-white/70 p-2" key={i}><strong>{line.who === 'Codex' ? 'Codex → Cursor' : line.who === 'Cursor' ? 'Cursor → Codex' : line.who}</strong>
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line.text}</p></div>)}
       </div>}
       <div className="flex flex-wrap gap-2">
