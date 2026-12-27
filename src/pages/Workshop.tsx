@@ -95,17 +95,17 @@ interface StagedChange {
 type ActiveTab = 'changes' | 'beauty' | 'cost';
 type RunState = 'idle' | 'running' | 'done' | 'error';
 type Engine = 'local' | 'cursor';
-type Mode = Engine | 'relay' | 'grok';
+type Mode = 'duo' | Engine | 'relay' | 'grok';
 const MODE_KEY = 'workshop_mode_v2';
 const GROK_KEY = 'workshop_grok_api_key';
 function initialMode(): Mode {
   const mode = localStorage.getItem(MODE_KEY);
-  if (mode === 'grok' || mode === 'cursor' || mode === 'relay' || mode === 'local') return mode;
+  if (mode === 'duo' || mode === 'grok' || mode === 'cursor' || mode === 'relay' || mode === 'local') return mode;
   return localStorage.getItem(ENGINE_KEY) === 'local' ? 'local' : 'relay';
 }
 function keyFor(mode: Mode) {
   const legacy = normalizeCursorApiKey(getStoredCursorApiKey());
-  if (mode === 'grok') return localStorage.getItem(GROK_KEY) || (isXaiApiKey(legacy) ? legacy : '');
+  if (mode === 'duo' || mode === 'grok') return localStorage.getItem(GROK_KEY) || (isXaiApiKey(legacy) ? legacy : '');
   return isXaiApiKey(legacy) ? '' : legacy;
 }
 
@@ -144,7 +144,8 @@ export default function WorkshopPage() {
   const [mode, setMode] = useState<Mode>(initialMode);
   const engine: Engine = mode === 'local' ? 'local' : 'cursor';
   const relay = mode === 'relay';
-  const directGrok = mode === 'grok';
+  const duo = mode === 'duo';
+  const directGrok = duo || mode === 'grok';
 
   // GitHub 配置
   const [ghToken, setGhToken] = useState(() => localStorage.getItem(GH_TOKEN_KEY) ?? '');
@@ -255,7 +256,7 @@ export default function WorkshopPage() {
 
   function switchEngine(next: Mode) {
     if (next === mode || runState === 'running' || cursorConnecting || live) return;
-    if (directGrok !== (next === 'grok')) {
+    if (directGrok !== (next === 'grok' || next === 'duo')) {
       setRunState('idle');
       handleCursorDisconnect();
       setCursorModelId('');
@@ -955,6 +956,7 @@ export default function WorkshopPage() {
           {!live && <fieldset disabled={cursorConnecting || runState === 'running'}>
             <EngineSwitch mode={mode} onChange={switchEngine} />
           </fieldset>}
+          {duo && !cursorMe && <p className="text-sm">展开下方 Grok，连接原有 xAI Key 和 GitHub 仓库即可开始，无需 Cursor Key。</p>}
           {relay && <div className="rounded-xl bg-sky-50 px-4 py-3 text-sm text-sky-900">
             <strong>Codex ↔ Cursor · 自动对话</strong>
             <p>你给一次目标，Codex 直接向 Cursor 派工。Cursor 回报修改与测试，Codex 看实际代码并回复，直到通过或达到轮数上限。</p>
@@ -996,28 +998,29 @@ export default function WorkshopPage() {
             />
           )}
 
-          {relay && (
+          {(relay || duo) && (
             <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
-                <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>
+                {duo ? <p className="text-sm"><strong>Codex ↔ Grok · 自动对话</strong><br/>使用现有 xAI Key 和 ChatGPT 订阅。源码与修改会发给模型，按账户实际计费。只在本机暂存，确认后提交到新分支。</p> : <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>}
                 <input className="w-full rounded border p-2" value={relayModel}
                   aria-label="订阅模型 ID" placeholder={settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel ? '沿用 Worker · ' + settings.workshopModel : '聊天中可用的订阅模型 ID'}
                   onChange={e => setRelayModel(e.target.value)} />
-                <input className="w-full rounded border p-2" type="password" autoComplete="off"
+                {!duo && <input className="w-full rounded border p-2" type="password" autoComplete="off"
                   aria-label="接力 GitHub Token" placeholder="GitHub Token（需读取 PR）"
-                  value={ghToken} onChange={e => setGhToken(e.target.value)} />
-                <select className="w-full rounded border p-2" aria-label="Cursor 模型"
+                  value={ghToken} onChange={e => setGhToken(e.target.value)} />}
+                <select className="w-full rounded border p-2" aria-label={duo ? "Grok 模型" : "Cursor 模型"}
                   value={cursorModelId} disabled={runState === 'running'} onChange={e => setCursorModelId(e.target.value)}>
-                  <option value="">Cursor 默认模型</option>
+                  <option value="">{duo ? '请选择 Grok 模型' : 'Cursor 默认模型'}</option>
                   {cursorModels.map(m => <option key={m.id} value={m.id}>{m.displayName || m.id}</option>)}
                 </select>
-                <BackgroundWorkshop config={{
+                <BackgroundWorkshop key={mode} config={{
+                  grok: duo,
                   repo: toGithubRepoUrl(repoInput)?.replace('https://github.com/', '') ?? '',
                   token: ghToken.trim(), key: normalizeCursorApiKey(cursorKey),
                   model: relayModel.trim() || (settings?.workshopEndpointId === 'chatgpt-subscription' ? settings.workshopModel : '') || '',
                   cursorModel: cursorModelId,
-                }} ready={cursorReady && resolveCursorApiBase(cursorBase) === 'https://api.cursor.com'}
+                }} ready={cursorReady && (duo ? !!ghConfig && cursorModelId.startsWith('grok-') : resolveCursorApiBase(cursorBase) === 'https://api.cursor.com')}
                   foreground={live || runState === 'running'} onBusy={setBackgroundBusy} />
-                <strong className="block text-xs">前台接力 · 请保持工房打开</strong>
+                {!duo && <><strong className="block text-xs">前台接力 · 请保持工房打开</strong>
                 <div ref={feed} role="log" aria-label="工房对话"
                   className="max-h-[42dvh] min-h-24 space-y-3 overflow-y-auto rounded-xl bg-white/60 p-2">
                   {!lines.length && <p className="p-3 text-xs text-ink-500">说说想改什么。Codex 拆解任务，Cursor 动手，Codex 复核。随时可以插话。</p>}
@@ -1049,7 +1052,7 @@ export default function WorkshopPage() {
                     onClick={() => { setLines([]); setSession(null); setPending(0); extras.current = []; }}>新任务</button>}
                 </div>
                 {!cursorReady && <p className="text-xs">请先连接 Cursor Cloud 并填写仓库。</p>}
-                <p className="text-xs">每次启动最多 3 轮，保持工房打开。停止只中断本机接力，云端任务需单独取消。</p>
+                <p className="text-xs">每次启动最多 3 轮，保持工房打开。停止只中断本机接力，云端任务需单独取消。</p></>}
             </div>
           )}
 
@@ -1086,7 +1089,7 @@ export default function WorkshopPage() {
           )}
 
           {/* 任务输入卡片 */}
-          {((engine === 'local' && isConnected) || (engine === 'cursor' && cursorReady && (!relay || directGrok))) && (
+          {((engine === 'local' && isConnected) || (engine === 'cursor' && cursorReady && !relay && !duo)) && (
             <TaskCard
               task={taskText}
               onTaskChange={setTaskText}
@@ -1138,7 +1141,7 @@ export default function WorkshopPage() {
           )}
 
           {/* 本地结果面板 */}
-          {(engine === 'local' || directGrok) && runState === 'done' && (
+          {!duo && (engine === 'local' || directGrok) && runState === 'done' && (
             <ResultPanel
               stagedChanges={stagedChanges}
               agentSummary={agentSummary}
@@ -1383,6 +1386,7 @@ function GitHubSetupCard({
 
 function EngineSwitch({mode, onChange}: {mode: Mode; onChange: (mode: Mode) => void}) {
   const modes: [Mode, string, string][] = [
+    ['duo', 'Codex ↔ Grok', '后台对话 · 复用 xAI Key'],
     ['relay', 'Codex ↔ Cursor', '自动对话 · 派工、复核、返工'],
     ['cursor', 'Cursor Cloud', '单独派给 Cursor'],
     ['local', '本地 Agent', '用已配置的 API'],
