@@ -95,7 +95,7 @@ internal class GrokRelay(
             for (step in 1..4) {
                 sent = task()
                 val reply = grok(JSONObject().put("task",sent).put("codex",advice).put("paths",paths)
-                    .put("files",JSONObject(sources)).put("feedback",feedback))
+                    .put("files",JSONObject().apply { sources.forEach { (path, content) -> put(path,content) } }).put("feedback",feedback))
                 guard()
                 val more = reply.optJSONArray("read")
                 if (more != null && more.length() > 0) {
