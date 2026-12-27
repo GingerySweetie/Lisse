@@ -1,3 +1,4 @@
+import BackgroundWorkshop from '../components/BackgroundWorkshop';
 import { runBridge, type RelayLine } from '../lib/workshop/bridge';
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -151,7 +152,8 @@ export default function WorkshopPage() {
   const [cursorConnecting, setCursorConnecting] = useState(false);
   const [cursorError, setCursorError] = useState('');
   const [autoCreatePR, setAutoCreatePR] = useState(true);
-  const [relay, setRelay] = useState(false);
+  const [backgroundBusy, setBackgroundBusy] = useState(false);
+  const [relay, setRelay] = useState(() => localStorage.getItem('workshop_relay_open') === '1');
   const [lines, setLines] = useState<RelayLine[]>([]);
   const [live, setLive] = useState(false);
   const [draft, setDraft] = useState('');
@@ -956,7 +958,7 @@ export default function WorkshopPage() {
             <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={relay} disabled={live || runState === 'running'}
-                  onChange={e => setRelay(e.target.checked)} />
+                  onChange={e => { setRelay(e.target.checked); localStorage.setItem('workshop_relay_open',e.target.checked ? '1' : '0'); }} />
                 Codex × Cursor 自动接力
               </label>
               {relay && <>
@@ -972,6 +974,14 @@ export default function WorkshopPage() {
                   <option value="">Cursor 默认模型</option>
                   {cursorModels.map(m => <option key={m.id} value={m.id}>{m.displayName || m.id}</option>)}
                 </select>
+                <BackgroundWorkshop config={{
+                  repo: toGithubRepoUrl(repoInput)?.replace('https://github.com/', '') ?? '',
+                  token: ghToken.trim(), key: normalizeCursorApiKey(cursorKey),
+                  model: relayModel.trim() || (settings?.workshopEndpointId === 'chatgpt-subscription' ? settings.workshopModel : '') || '',
+                  cursorModel: cursorModelId,
+                }} ready={!!cursorMe && resolveCursorApiBase(cursorBase) === 'https://api.cursor.com'}
+                  foreground={live || runState === 'running'} onBusy={setBackgroundBusy} />
+                <strong className="block text-xs">前台接力 · 请保持工房打开</strong>
                 <div ref={feed} role="log" aria-label="工房对话"
                   className="max-h-[42dvh] min-h-24 space-y-3 overflow-y-auto rounded-xl bg-white/60 p-2">
                   {!lines.length && <p className="p-3 text-xs text-ink-500">说说想改什么。Codex 拆解任务，Cursor 动手，Codex 复核。随时可以插话。</p>}
@@ -989,7 +999,7 @@ export default function WorkshopPage() {
                   onChange={e => setDraft(e.target.value)} aria-label="工房消息"
                   placeholder={live ? '插一句，下一次交接生效…' : session ? '继续这个 PR…' : '交给他们的任务…'} />
                 <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" className="btn-primary" disabled={live ? !draft.trim() : !cursorReady || runState === 'running' || (!draft.trim() && !(session && pending))}
+                  <button type="button" className="btn-primary" disabled={live ? !draft.trim() : backgroundBusy || !cursorReady || runState === 'running' || (!draft.trim() && !(session && pending))}
                     onClick={() => {
                       if (!live) { void handleRunCursor(false); return; }
                       if (!relayController.current || relayController.current.signal.aborted || !draft.trim()) return;

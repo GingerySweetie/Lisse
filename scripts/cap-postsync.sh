@@ -203,6 +203,9 @@ chatgpt_login_service = """        <service
 if "ChatGptLoginService" not in src:
     src = re.sub(r'(\s*</application>)', '\n' + chatgpt_login_service + r'\1', src, count=1)
 
+if "WorkshopService" not in src:
+    src = src.replace('</application>', '<service android:name="com.gingery.wisteria.plugins.WorkshopService" android:exported="false" android:foregroundServiceType="dataSync" />\n</application>')
+
 # Edge-to-edge: allow content to extend into display cutouts (notches /
 # punch-holes). "shortEdges" lets the WebView render up to the cutout on
 # the short edges (top/bottom), which is the standard immersive-status-bar
