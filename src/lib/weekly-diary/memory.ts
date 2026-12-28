@@ -75,15 +75,19 @@ export async function extractMemoryFromWeeklyDiary(opts: {
       ? await db.endpoints.get(settings.embeddingEndpointId)
       : undefined;
     const embeddingModel = settings.embeddingModel;
-    if (!embeddingEp || !embeddingModel) {
-      return { added: 0, error: 'embedding not configured' };
+    let vectors: number[][] = facts.map(() => []);
+    if (embeddingEp && embeddingModel) {
+      try {
+        const embedded = await embed({
+          endpoint: embeddingEp,
+          model: embeddingModel,
+          inputs: facts.map((f) => f.text),
+        });
+        vectors = embedded.vectors;
+      } catch {
+        vectors = facts.map(() => []);
+      }
     }
-
-    const { vectors } = await embed({
-      endpoint: embeddingEp,
-      model: embeddingModel,
-      inputs: facts.map((f) => f.text),
-    });
 
     const conversationId = `weekly-diary:${entry.weekStart}`;
     const now = Date.now();
@@ -98,19 +102,33 @@ export async function extractMemoryFromWeeklyDiary(opts: {
       return { added: 0 };
     }
 
-    const rows: MemoryFact[] = facts.map((f, i) => ({
-      id: newId(),
-      personaId: persona.id,
-      conversationId,
-      messageId: entry.id,
-      text: f.text,
-      category: f.category,
-      embedding: vectors[i]!,
-      embeddingModel,
-      createdAt: now + i,
-      updatedAt: now + i,
-    }));
-    await db.memoryFacts.bulkAdd(rows);
+    const { insertNovelFacts } = await import('../memory/store');
+    const { hydrateFact, layerForCategory } = await import('../memory/model');
+    const { hasTombstone } = await import('../memory/store');
+    const rows: MemoryFact[] = [];
+    for (let i = 0; i < facts.length; i++) {
+      const f = facts[i]!;
+      if (await hasTombstone(persona.id, f.text)) continue;
+      rows.push(
+        hydrateFact({
+          id: newId(),
+          personaId: persona.id,
+          conversationId,
+          messageId: entry.id,
+          text: f.text,
+          category: f.category,
+          embedding: vectors[i] ?? [],
+          embeddingModel: embeddingModel ?? '',
+          createdAt: now + i,
+          updatedAt: now + i,
+          layer: layerForCategory(f.category),
+          sourceType: 'weekly',
+          sourcePersonaId: persona.id,
+          status: 'active',
+        }),
+      );
+    }
+    await insertNovelFacts(rows);
     console.log(
       '[weekly-diary] memory facts',
       entry.weekStart,

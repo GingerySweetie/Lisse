@@ -1,21 +1,18 @@
 /**
  * Memory tools exposed to the chat model when memory is on.
  *
- * Embedding is OPTIONAL: remember / update / forget work without it (facts
- * store with an empty vector). Semantic merge + recall get better once an
- * embedding endpoint is configured; without it we fall back to text match.
- *
- * remember(text, category?) — write a lasting fact (or refresh a near-duplicate).
- * recall(query, k?) — semantic or keyword search; returns ids for edit/forget.
- * update_memory(id, text, category?) — rewrite an existing fact (re-embed if able).
- * forget_memory(id) — archive a fact that is wrong / outdated / superseded.
+ * Embedding is OPTIONAL. All tools honor memoryEnabled, persona isolation,
+ * lock/manual-edit protection, tombstones, and length limits.
  */
 
 import { db, getSettings } from '../../db';
 import { embed } from '../../api/embedding';
-import { insertNovelFacts } from '../memory/store';
+import { insertNovelFacts, updateFactProtected } from '../memory/store';
+import { forgetFact, archiveFact, allowRewrite } from '../memory/ops';
 import { newId } from '../id';
 import { retrieveFacts } from '../memory/retrieve';
+import { hydrateFact, layerForCategory } from '../memory/model';
+import { looksLikeSecret } from '../memory/secrets';
 import type { FactCategory, MemoryFact } from '../../types';
 import type { Tool, ToolContext } from './index';
 
@@ -28,6 +25,8 @@ const VALID: FactCategory[] = [
   'other',
 ];
 
+const MAX_TEXT = 400;
+
 export async function memoryTools(ctx: ToolContext): Promise<Tool[]> {
   if (!ctx.persona) return [];
   const settings = await getSettings();
@@ -37,6 +36,10 @@ export async function memoryTools(ctx: ToolContext): Promise<Tool[]> {
     recallTool(),
     updateMemoryTool(),
     forgetMemoryTool(),
+    correctMemoryTool(),
+    searchMemoryTool(),
+    linkMemoryTool(),
+    archiveMemoryTool(),
   ];
 }
 
@@ -45,35 +48,30 @@ function rememberTool(): Tool {
     def: {
       name: 'remember',
       description:
-        '主动把一条值得跨对话保留的事实写入这个人格的记忆池。对话中一旦出现稳定、可复用的信息（工作/住址/偏好/身边的人/持续状况等），先按人物和主题 recall，对照旧事实；同义改写直接跳过，有新增细节用 update_memory 保留旧细节，仅全新事实才调用，不必等用户说「记一下」。瞬时心情、当下天气、刚才的闲聊不要记。每条事实自含上下文（「她在苏州一家会员店做零售岗，14:00–22:45 排班」而不是「她有班」）。若池里已有高度相似的旧事实，会跳过重复写入。不需要嵌入模型也能写入。',
+        '主动把一条值得跨对话保留的事实写入这个人格的记忆池。瞬时心情与闲聊不要记。不需要嵌入模型也能写入。保存失败时不要声称已经记住。',
       parameters: {
         type: 'object',
         properties: {
-          text: {
-            type: 'string',
-            description: '要记住的事实，用中文，写完整一句话。',
-          },
-          category: {
-            type: 'string',
-            enum: VALID,
-            description:
-              'user_fact: 稳定事实（工作/位置/特征）。preference: 喜好。relationship: 她身边的人。event: 有日期的具体事件。context: 持续中的情境。other: 其他。',
-          },
+          text: { type: 'string', description: '要记住的事实，写完整一句话。' },
+          category: { type: 'string', enum: VALID },
         },
         required: ['text'],
       },
     },
     handler: async (input, ctx) => {
       const args = input as { text?: string; category?: string };
-      const text = (args.text ?? '').trim();
+      const text = clip(args.text);
       if (!text) return { added: false, error: 'empty text' };
-      const category = parseCategory(args.category);
+      if (looksLikeSecret(text)) return { added: false, error: 'secret rejected' };
       if (!ctx.persona) return { added: false, error: 'no persona' };
+      const settings = await getSettings();
+      if (!settings.memoryEnabled) return { added: false, error: 'memory disabled' };
 
+      await allowRewrite(ctx.persona.id, text);
       const emb = await embedText(text);
-
       const now = Date.now();
-      const row: MemoryFact = {
+      const category = parseCategory(args.category);
+      const row: MemoryFact = hydrateFact({
         id: newId(),
         personaId: ctx.persona.id,
         conversationId: ctx.conversationId,
@@ -84,11 +82,18 @@ function rememberTool(): Tool {
         embeddingModel: emb?.model ?? '',
         createdAt: now,
         updatedAt: now,
-      };
-      const [result] = await insertNovelFacts([row]);
+        layer: layerForCategory(category),
+        sourceType: 'tool',
+        sourcePersonaId: ctx.persona.id,
+        sourceConversationId: ctx.conversationId,
+        status: 'active',
+        sharingScope: 'persona',
+      });
+      const [result] = await insertNovelFacts([row], { allowRewrite: true });
       return {
         added: result.added,
         id: result.id,
+        action: result.action,
         category,
         embedded: !!emb,
       };
@@ -101,34 +106,28 @@ function recallTool(): Tool {
     def: {
       name: 'recall',
       description:
-        '从这个人格的记忆池里按语义（有嵌入时）或关键词搜索过去记下的事实。想确认/对照/参考某件之前的事，或准备 update_memory / forget_memory 前需要先拿到 id 时调用。query 用自然语言描述你想找什么。',
+        '从这个人格可见的记忆池里检索过去记下的事实。改写或遗忘前先召回拿 id。',
       parameters: {
         type: 'object',
         properties: {
-          query: {
-            type: 'string',
-            description: '自然语言查询，写完整一句话。',
-          },
-          k: {
-            type: 'integer',
-            description: '最多返回几条（默认 5，最多 12）。',
-            minimum: 1,
-            maximum: 12,
-          },
+          query: { type: 'string' },
+          k: { type: 'integer', minimum: 1, maximum: 12 },
         },
         required: ['query'],
       },
     },
     handler: async (input, ctx) => {
       const args = input as { query?: string; k?: number };
-      const query = (args.query ?? '').trim();
-      if (!query || !ctx.persona) {
-        return { facts: [] };
-      }
+      const query = clip(args.query, 200);
+      if (!query || !ctx.persona) return { facts: [] };
+      const settings = await getSettings();
+      if (!settings.memoryEnabled) return { facts: [], error: 'memory disabled' };
       const k = Math.max(1, Math.min(12, args.k ?? 5));
       const facts = await retrieveFacts(ctx.persona.id, query, {
         topK: k,
         threshold: 0,
+        conversationId: ctx.conversationId,
+        force: true,
       });
       return {
         facts: facts.map((r) => ({
@@ -136,6 +135,7 @@ function recallTool(): Tool {
           text: r.fact.text,
           category: r.fact.category,
           pinned: !!r.pinned,
+          locked: !!r.fact.locked,
           score: Math.round(r.score * 1000) / 1000,
         })),
       };
@@ -148,23 +148,13 @@ function updateMemoryTool(): Tool {
     def: {
       name: 'update_memory',
       description:
-        '改写记忆池里已有的一条事实。当用户纠正旧信息、情况发生变化、或你发现旧记忆过时/不准确时主动调用。先用 recall 拿到 id，再传入完整的新文本（自含上下文）。有嵌入时会重新嵌入；置顶状态保留。不需要嵌入模型也能改写。',
+        '改写已有事实。不能改锁定、用户手动编辑或置顶保护中的内容；那种情况应请用户自己改。',
       parameters: {
         type: 'object',
         properties: {
-          id: {
-            type: 'string',
-            description: '要更新的记忆 id（来自 recall 的返回值）。',
-          },
-          text: {
-            type: 'string',
-            description: '更新后的完整事实文本，用中文，写完整一句话。',
-          },
-          category: {
-            type: 'string',
-            enum: VALID,
-            description: '可选；不传则保持原分类。',
-          },
+          id: { type: 'string' },
+          text: { type: 'string' },
+          category: { type: 'string', enum: VALID },
         },
         required: ['id', 'text'],
       },
@@ -172,36 +162,28 @@ function updateMemoryTool(): Tool {
     handler: async (input, ctx) => {
       const args = input as { id?: string; text?: string; category?: string };
       const id = (args.id ?? '').trim();
-      const text = (args.text ?? '').trim();
+      const text = clip(args.text);
       if (!id || !text) return { updated: false, error: 'id and text required' };
       if (!ctx.persona) return { updated: false, error: 'no persona' };
-
-      const fact = await getPersonaFact(ctx.persona.id, id);
+      const fact = await getVisibleFact(ctx.persona.id, id);
       if (!fact) return { updated: false, error: 'fact not found' };
-
       const emb = await embedText(text);
       const category =
         args.category !== undefined && args.category !== ''
           ? parseCategory(args.category)
           : fact.category;
-      const previousText = fact.text;
-      await db.memoryFacts.update(id, {
-        text,
-        category,
-        ...(emb
-          ? { embedding: emb.vector, embeddingModel: emb.model }
-          : {}),
-        conversationId: ctx.conversationId,
-        updatedAt: Date.now(),
-      });
-      return {
-        updated: true,
+      const result = await updateFactProtected(
         id,
-        category,
-        previousText,
-        text,
-        embedded: !!emb,
-      };
+        {
+          text,
+          category,
+          ...(emb ? { embedding: emb.vector, embeddingModel: emb.model } : {}),
+          conversationId: ctx.conversationId,
+        },
+        { actor: 'tool' },
+      );
+      if (!result.ok) return { updated: false, error: result.error };
+      return { updated: true, id, category, previousText: fact.text, text };
     },
   };
 }
@@ -211,18 +193,12 @@ function forgetMemoryTool(): Tool {
     def: {
       name: 'forget_memory',
       description:
-        '归档（软删除）一条错误、过时、或已被新事实取代的记忆，使其不再被检索到。用户明确说「忘掉这个」/「那条不对」、或你确认旧记忆已失效时调用。先用 recall 拿到 id。不会物理删除，可在记忆页恢复。',
+        '按用户明确要求遗忘一条记忆。会留下抑制记录，避免以后从旧聊天里再次写回。不能遗忘锁定内容。',
       parameters: {
         type: 'object',
         properties: {
-          id: {
-            type: 'string',
-            description: '要遗忘的记忆 id（来自 recall 的返回值）。',
-          },
-          reason: {
-            type: 'string',
-            description: '可选；简短说明为何遗忘（仅写入工具结果，便于自查）。',
-          },
+          id: { type: 'string' },
+          reason: { type: 'string' },
         },
         required: ['id'],
       },
@@ -232,20 +208,127 @@ function forgetMemoryTool(): Tool {
       const id = (args.id ?? '').trim();
       if (!id) return { forgotten: false, error: 'id required' };
       if (!ctx.persona) return { forgotten: false, error: 'no persona' };
-
-      const fact = await getPersonaFact(ctx.persona.id, id);
+      const fact = await getVisibleFact(ctx.persona.id, id);
       if (!fact) return { forgotten: false, error: 'fact not found' };
+      const result = await forgetFact(id, { actor: 'tool' });
+      if (!result.ok) return { forgotten: false, error: result.error };
+      return { forgotten: true, id, text: fact.text, reason: clip(args.reason, 80) || undefined };
+    },
+  };
+}
 
+function correctMemoryTool(): Tool {
+  return {
+    def: {
+      name: 'correct_memory',
+      description: '用户明确纠正旧信息时使用。会把旧事实标为历史，并写入纠正后的当前事实。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          text: { type: 'string' },
+        },
+        required: ['id', 'text'],
+      },
+    },
+    handler: async (input, ctx) => {
+      const args = input as { id?: string; text?: string };
+      const id = (args.id ?? '').trim();
+      const text = clip(args.text);
+      if (!id || !text || !ctx.persona) return { corrected: false, error: 'id and text required' };
+      const fact = await getVisibleFact(ctx.persona.id, id);
+      if (!fact) return { corrected: false, error: 'fact not found' };
+      if (fact.locked) return { corrected: false, error: 'locked' };
       await db.memoryFacts.update(id, {
-        archived: true,
+        status: 'historical',
+        validUntil: Date.now(),
         updatedAt: Date.now(),
       });
-      return {
-        forgotten: true,
-        id,
-        text: fact.text,
-        reason: (args.reason ?? '').trim() || undefined,
-      };
+      const now = Date.now();
+      const row = hydrateFact({
+        ...fact,
+        id: newId(),
+        text,
+        supersedes: id,
+        status: 'active',
+        userConfirmed: true,
+        createdAt: now,
+        updatedAt: now,
+        sourceType: 'tool',
+      });
+      const [result] = await insertNovelFacts([row], { allowRewrite: true });
+      return { corrected: true, oldId: id, id: result.id, text };
+    },
+  };
+}
+
+function searchMemoryTool(): Tool {
+  return {
+    def: {
+      name: 'search_memory',
+      description: '搜索历史事件与事实，包括未置顶内容。关闭记忆时不可用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          k: { type: 'integer', minimum: 1, maximum: 12 },
+        },
+        required: ['query'],
+      },
+    },
+    handler: async (input, ctx) => {
+      return recallTool().handler(input, ctx);
+    },
+  };
+}
+
+function linkMemoryTool(): Tool {
+  return {
+    def: {
+      name: 'link_memory',
+      description: '把两条当前人格可见的记忆关联起来。不能跨人格乱连。',
+      parameters: {
+        type: 'object',
+        properties: {
+          fromId: { type: 'string' },
+          toId: { type: 'string' },
+        },
+        required: ['fromId', 'toId'],
+      },
+    },
+    handler: async (input, ctx) => {
+      const args = input as { fromId?: string; toId?: string };
+      if (!ctx.persona) return { linked: false, error: 'no persona' };
+      const a = await getVisibleFact(ctx.persona.id, (args.fromId ?? '').trim());
+      const b = await getVisibleFact(ctx.persona.id, (args.toId ?? '').trim());
+      if (!a || !b) return { linked: false, error: 'fact not found' };
+      const related = [...new Set([...(a.relatedMemoryIds ?? []), b.id])];
+      const result = await updateFactProtected(a.id, { relatedMemoryIds: related }, { actor: 'tool' });
+      if (!result.ok) return { linked: false, error: result.error };
+      return { linked: true, fromId: a.id, toId: b.id };
+    },
+  };
+}
+
+function archiveMemoryTool(): Tool {
+  return {
+    def: {
+      name: 'archive_memory',
+      description: '归档过期或低优先级信息。归档后默认不再注入，但不会当成用户要求彻底遗忘。',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+    },
+    handler: async (input, ctx) => {
+      const id = ((input as { id?: string }).id ?? '').trim();
+      if (!id || !ctx.persona) return { archived: false, error: 'id required' };
+      const fact = await getVisibleFact(ctx.persona.id, id);
+      if (!fact) return { archived: false, error: 'fact not found' };
+      if (fact.locked) return { archived: false, error: 'locked' };
+      await archiveFact(id, true);
+      return { archived: true, id };
     },
   };
 }
@@ -256,13 +339,22 @@ function parseCategory(raw?: string): FactCategory {
     : 'other';
 }
 
-async function getPersonaFact(
+function clip(raw?: string, max = MAX_TEXT): string {
+  return (raw ?? '').trim().slice(0, max);
+}
+
+async function getVisibleFact(
   personaId: string,
   id: string,
 ): Promise<MemoryFact | undefined> {
   const fact = await db.memoryFacts.get(id);
-  if (!fact || fact.personaId !== personaId || fact.archived) return undefined;
-  return fact;
+  if (!fact || fact.archived || fact.forgotten) return undefined;
+  const settings = await getSettings();
+  if (fact.personaId === personaId) return hydrateFact(fact);
+  if (settings.memoryShareUserFacts && fact.sharingScope === 'user') {
+    return hydrateFact(fact);
+  }
+  return undefined;
 }
 
 async function embedText(

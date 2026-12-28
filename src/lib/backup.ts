@@ -26,7 +26,12 @@ import type {
   HealthComment,
   HealthDailySnapshot,
   McpServer,
+  MemoryContinuity,
+  MemoryEntity,
   MemoryFact,
+  MemoryJob,
+  MemoryProfile,
+  MemoryTombstone,
   Message,
   MusicCredentials,
   MusicHistoryEntry,
@@ -68,7 +73,7 @@ export interface BackupBundle {
   /** Format identifier for sanity-checking. */
   __lisse: 'backup';
   /** Schema version of the bundle (not Dexie's). */
-  version: 5;
+  version: 5 | 6;
   exportedAt: number;
   settings: AppSettings;
   endpoints: Endpoint[];
@@ -99,6 +104,11 @@ export interface BackupBundle {
   travelHeldPushes?: TravelHeldPush[];
   diaryEntries?: DiaryEntry[];
   weeklyDiaryEntries?: WeeklyDiaryEntry[];
+  memoryTombstones?: MemoryTombstone[];
+  memoryEntities?: MemoryEntity[];
+  memoryJobs?: MemoryJob[];
+  memoryContinuity?: MemoryContinuity[];
+  memoryProfiles?: MemoryProfile[];
 }
 
 type BackupTableName =
@@ -128,7 +138,12 @@ type BackupTableName =
   | 'travelEvents'
   | 'travelHeldPushes'
   | 'diaryEntries'
-  | 'weeklyDiaryEntries';
+  | 'weeklyDiaryEntries'
+  | 'memoryTombstones'
+  | 'memoryEntities'
+  | 'memoryJobs'
+  | 'memoryContinuity'
+  | 'memoryProfiles';
 
 const BACKUP_TABLES_RAW: BackupTableName[] = [
   'endpoints',
@@ -158,6 +173,11 @@ const BACKUP_TABLES_RAW: BackupTableName[] = [
   'travelHeldPushes',
   'diaryEntries',
   'weeklyDiaryEntries',
+  'memoryTombstones',
+  'memoryEntities',
+  'memoryJobs',
+  'memoryContinuity',
+  'memoryProfiles',
 ];
 
 /** messages before conversations — safer for stream import crashes. */
@@ -214,6 +234,11 @@ export async function exportBackup(): Promise<BackupBundle> {
     travelHeldPushes,
     diaryEntries,
     weeklyDiaryEntries,
+    memoryTombstones,
+    memoryEntities,
+    memoryJobs,
+    memoryContinuity,
+    memoryProfiles,
   ] = await Promise.all([
     getSettings(),
     db.endpoints.toArray(),
@@ -243,6 +268,11 @@ export async function exportBackup(): Promise<BackupBundle> {
     db.travelHeldPushes.toArray(),
     db.diaryEntries.toArray(),
     db.weeklyDiaryEntries.toArray(),
+    db.memoryTombstones.toArray(),
+    db.memoryEntities.toArray(),
+    db.memoryJobs.toArray(),
+    db.memoryContinuity.toArray(),
+    db.memoryProfiles.toArray(),
   ]);
 
   const now = Date.now();
@@ -256,7 +286,7 @@ export async function exportBackup(): Promise<BackupBundle> {
 
   return {
     __lisse: 'backup',
-    version: 5,
+    version: 6,
     exportedAt: now,
     settings,
     endpoints,
@@ -287,6 +317,11 @@ export async function exportBackup(): Promise<BackupBundle> {
     travelHeldPushes,
     diaryEntries,
     weeklyDiaryEntries,
+    memoryTombstones,
+    memoryEntities,
+    memoryJobs,
+    memoryContinuity,
+    memoryProfiles,
   };
 }
 
@@ -329,6 +364,11 @@ export interface ImportBackupResult {
   travelHeldPushesAdded: number;
   diaryEntriesAdded: number;
   weeklyDiaryEntriesAdded: number;
+  memoryTombstonesAdded: number;
+  memoryEntitiesAdded: number;
+  memoryJobsAdded: number;
+  memoryContinuityAdded: number;
+  memoryProfilesAdded: number;
   settingsApplied: boolean;
 }
 
@@ -360,6 +400,11 @@ const IMPORT_TABLES = [
   db.travelHeldPushes,
   db.diaryEntries,
   db.weeklyDiaryEntries,
+  db.memoryTombstones,
+  db.memoryEntities,
+  db.memoryJobs,
+  db.memoryContinuity,
+  db.memoryProfiles,
   db.kv,
 ] as const;
 
@@ -384,7 +429,7 @@ export async function importBackup(
     throw new Error('不是 Lisse 的备份文件');
   }
   // Accept both the old v4 format and the new v5 format.
-  const bundle = raw as BackupBundle & { version: 4 | 5 };
+  const bundle = raw as BackupBundle & { version: 4 | 5 | 6 };
 
   // Keep the SAF backup-folder grant across replace wipes. Restored only
   // AFTER a successful atomic import so a failed replace never leaves an
@@ -420,6 +465,11 @@ export async function importBackup(
     travelHeldPushesAdded: 0,
     diaryEntriesAdded: 0,
     weeklyDiaryEntriesAdded: 0,
+    memoryTombstonesAdded: 0,
+    memoryEntitiesAdded: 0,
+    memoryJobsAdded: 0,
+    memoryContinuityAdded: 0,
+    memoryProfilesAdded: 0,
     settingsApplied: false,
   };
 
@@ -534,6 +584,26 @@ export async function importBackup(
         db.weeklyDiaryEntries,
         bundle.weeklyDiaryEntries,
       );
+      result.memoryTombstonesAdded = await replaceTable(
+        db.memoryTombstones,
+        bundle.memoryTombstones,
+      );
+      result.memoryEntitiesAdded = await replaceTable(
+        db.memoryEntities,
+        bundle.memoryEntities,
+      );
+      result.memoryJobsAdded = await replaceTable(
+        db.memoryJobs,
+        bundle.memoryJobs,
+      );
+      result.memoryContinuityAdded = await replaceTable(
+        db.memoryContinuity,
+        bundle.memoryContinuity,
+      );
+      result.memoryProfilesAdded = await replaceTable(
+        db.memoryProfiles,
+        bundle.memoryProfiles,
+      );
 
       // Apply settings inside the same transaction. Do NOT kv.clear() when
       // settings is absent — that erased endpoints/wallpaper/backup grants.
@@ -548,6 +618,13 @@ export async function importBackup(
 
   try {
     await repairConversationLeaves();
+  } catch {
+    // non-fatal
+  }
+
+  try {
+    const { applyTombstonesToFacts } = await import('./memory/ops');
+    await applyTombstonesToFacts();
   } catch {
     // non-fatal
   }
@@ -684,7 +761,7 @@ async function streamBackupToNative(
   try {
     throwIfAborted(opts?.signal);
     const now = Date.now();
-    await out.write(`{"__lisse":"backup","version":5,"exportedAt":${now}`);
+    await out.write(`{"__lisse":"backup","version":6,"exportedAt":${now}`);
 
     const settings = await getSettings();
     await out.write(`,"settings":${JSON.stringify(settings)}`);
@@ -742,7 +819,7 @@ async function buildBackupBlob(opts?: BackupExportOptions): Promise<Blob> {
 
   const parts: BlobPart[] = [];
   const now = Date.now();
-  parts.push(`{"__lisse":"backup","version":5,"exportedAt":${now}`);
+  parts.push(`{"__lisse":"backup","version":6,"exportedAt":${now}`);
 
   const settings = await getSettings();
   parts.push(`,"settings":${JSON.stringify(settings)}`);

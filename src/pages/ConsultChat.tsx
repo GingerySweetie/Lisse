@@ -23,6 +23,12 @@ import { styleIdForPersona } from '../lib/persona-style';
 import { withActiveWork, withChatStream } from '../lib/stream-activity';
 import { createStreamUiBatcher } from '../lib/stream-ui';
 import { availableTools } from '../lib/tools';
+import {
+  buildMemoryTurnContext,
+  memoryBlocksForCache,
+  enqueueMemoryJob,
+  pumpMemoryQueue,
+} from '../lib/memory';
 import { runToolLoop } from '../lib/tools/loop';
 import type { Attachment, Message, ToolCallRecord } from '../types';
 
@@ -315,6 +321,33 @@ export default function ConsultChatPage() {
           stylePrompt,
       });
     }
+    const personaForMemory = personaId
+      ? personas?.find((p) => p.id === personaId)
+      : undefined;
+    const memoryCtx =
+      personaForMemory && liveSettings.memoryEnabled
+        ? await buildMemoryTurnContext({
+            persona: personaForMemory,
+            conversationId: conv.id,
+            query: trimmed,
+            recentTurns: history.slice(-6).map((m) => m.content),
+          }).catch(() => ({
+            pinnedBlock: '',
+            proceduralBlock: '',
+            dynamicBlock: '',
+            diagnostic: { enabled: false },
+          }))
+        : {
+            pinnedBlock: '',
+            proceduralBlock: '',
+            dynamicBlock: '',
+            diagnostic: { enabled: false },
+          };
+    const memoryBlocks = memoryBlocksForCache(memoryCtx);
+    if (memoryBlocks.bp3) {
+      systemTurns.push({ role: 'system', content: memoryBlocks.bp3 });
+    }
+
     const turns: ChatTurn[] = [
       ...systemTurns,
       ...history.map((m) => ({
@@ -323,6 +356,15 @@ export default function ConsultChatPage() {
         attachments: m.attachments,
       })),
     ];
+    if (memoryBlocks.volatile) {
+      const last = turns[turns.length - 1];
+      if (last?.role === 'user') {
+        turns[turns.length - 1] = {
+          ...last,
+          content: `<gateway_volatile_context>仅供参考，勿复述：\n${memoryBlocks.volatile}\n</gateway_volatile_context>\n\n${last.content}`,
+        };
+      }
+    }
     if (stylePrompt) {
       // Full style at the end of THIS user message only (not persisted to DB).
       // Next turn re-sends raw history — history cache can still help; the
@@ -357,9 +399,28 @@ export default function ConsultChatPage() {
     streamUi.beginTurn();
     setStreamingMsg(draftAssistant);
 
-    const tools = liveSettings.toolsEnabled
-      ? await availableTools({ conversationId: conv.id })
-      : [];
+    const memoryToolsReady = !!personaForMemory && liveSettings.memoryEnabled;
+    let tools =
+      liveSettings.toolsEnabled || memoryToolsReady
+        ? await availableTools({
+            conversationId: conv.id,
+            persona: personaForMemory,
+          })
+        : [];
+    if (!liveSettings.toolsEnabled) {
+      tools = tools.filter((t) =>
+        [
+          'remember',
+          'recall',
+          'update_memory',
+          'forget_memory',
+          'correct_memory',
+          'search_memory',
+          'link_memory',
+          'archive_memory',
+        ].includes(t.def.name),
+      );
+    }
 
     let acc = '';
     let lastVisible = '';
@@ -372,7 +433,7 @@ export default function ConsultChatPage() {
         model: sendModel,
         initialTurns: turns,
         tools,
-        ctx: { conversationId: conv.id },
+        ctx: { conversationId: conv.id, persona: personaForMemory },
         maxTokens: 4096,
         signal: controller.signal,
         thinking,
@@ -451,6 +512,18 @@ export default function ConsultChatPage() {
         currentLeafId: assistantId,
         updatedAt: Date.now(),
       });
+      if (personaForMemory && liveSettings.memoryEnabled && finalAssistant.status === 'done') {
+        void enqueueMemoryJob({
+          kind: 'extract',
+          idempotencyKey: `extract:${userMessage.id}`,
+          payload: {
+            personaId: personaForMemory.id,
+            conversationId: conv.id,
+            userMessageId: userMessage.id,
+            assistantMessageId: finalAssistant.id,
+          },
+        }).then(() => pumpMemoryQueue()).catch(() => undefined);
+      }
       await saveSettings({
         defaultEndpointId: ep.id,
         defaultModel: sendModel,
