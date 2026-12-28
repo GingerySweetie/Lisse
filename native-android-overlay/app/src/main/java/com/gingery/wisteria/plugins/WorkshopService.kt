@@ -287,6 +287,10 @@ class WorkshopService : Service() {
                             guard()
                             val stale = seen != state.getJSONArray("notes").length()
                             if (!stale && delta.has("message")) state.remove("direct")
+                            if (delta.has("notice")) {
+                                append("工房",delta.getString("notice"))
+                                delta.remove("notice")
+                            }
                             val message = delta.optJSONObject("message")
                             if (message != null) append(message.getString("who"),message.getString("text"))
                             delta.remove("message")

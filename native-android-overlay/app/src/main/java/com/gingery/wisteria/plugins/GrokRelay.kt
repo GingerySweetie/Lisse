@@ -40,15 +40,21 @@ internal class GrokRelay(
     }
 
     private fun grok(data: JSONObject): JSONObject {
-        val rules = rulesFor("Grok")
+        val rules = rulesFor("Grok") + "\n调用一次 workshop_reply 交回动作，不用的数组传 []。只做一个小步骤，每次最多改一个文件，优先精确替换几行。"
         val messages = JSONArray().put(JSONObject().put("role","system").put("content",rules))
             .put(JSONObject().put("role","user").put("content",data.toString()))
-        val response = post(JSONObject().put("model",model).put("messages",messages).put("stream",false))
+        val response = post(JSONObject().put("model",model).put("messages",messages).put("stream",false)
+            .put("tools",JSONArray().put(RelayReplies.grokTool())).put("tool_choice","required")
+            .put("parallel_tool_calls",false))
         val raw = RelayReplies.grokEnvelope(response) { amount ->
             tokens += amount
             recordUsage(tokens)
         }
-        return RelayReplies.action(raw,"Grok")
+        return try {
+            RelayReplies.action(raw,"Grok")
+        } catch (e: RelayProblem) {
+            throw RelayProblem(e.message ?: "Grok 动作解析失败",true)
+        }
     }
 
     fun run(base: String) {
@@ -88,6 +94,7 @@ internal class GrokRelay(
         }
         var codex = 0
         var grokCalls = 0
+        var repairing = false
         var feedback = saved.optString("feedback")
         var editor = saved.optString("editor")
         var tasks = saved.optJSONArray("tasks") ?: JSONArray()
@@ -98,7 +105,7 @@ internal class GrokRelay(
             val seen = notes.length()
             val who = room.optString("direct").ifBlank { room.optString("next","Codex") }
             val peer = if (who == "Grok") "Codex" else "Grok"
-            val meta = JSONObject().put("baseSha",sha).put("phase",who + " 正在处理")
+            val meta = JSONObject().put("baseSha",sha).put("phase",if (repairing && who == "Grok") "Grok 正在修正回复格式" else who + " 正在处理")
             if ((who == "Codex" && codex >= 4) || (who == "Grok" && grokCalls >= 12)) {
                 if (checkpoint(meta.put("phase","本次请求达到上限，可继续"),seen,true)) return
                 continue
@@ -109,7 +116,8 @@ internal class GrokRelay(
             if (checkpoint(meta,seen,false)) return
             val history = room.getJSONArray("lines")
             val recent = JSONArray()
-            for (i in maxOf(0,history.length()-22) until history.length()) recent.put(history.get(i))
+            val contextSize = if (repairing && who == "Grok") 6 else 22
+            for (i in maxOf(0,history.length()-contextSize) until history.length()) recent.put(history.get(i))
             val data = JSONObject().put("goal",room.getString("goal")).put("userNotes",notes)
                 .put("messages",recent).put("tasks",tasks).put("paths",paths).put("feedback",feedback)
                 .put("lastEditor",editor).put("changes",room.optJSONArray("changes") ?: JSONArray())
@@ -119,8 +127,22 @@ internal class GrokRelay(
                 RelayReplies.action(ask(rulesFor(who),data),who)
             } else {
                 grokCalls++
-                grok(data)
+                try {
+                    grok(data)
+                } catch (e: RelayProblem) {
+                    guard()
+                    if (!e.retryFormat || repairing || grokCalls >= 12) throw e
+                    repairing = true
+                    feedback = "上一次回复未生效。请用 workshop_reply 返回一个最小步骤，最多一个短替换，禁止整文件重写。"
+                    val retry = JSONObject().put("phase","Grok 回复无效，准备修正")
+                        .put("feedback",feedback).put("grokCalls",grokCalls)
+                        .put("notice",e.message + "。本轮未应用，将由 Grok 修正一次。")
+                    if (tokens > 0) retry.put("tokens",tokens)
+                    if (checkpoint(retry,seen,false)) return
+                    continue
+                }
             }
+            repairing = false
             guard()
             val action = reply.getString("action")
             val message = reply.getString("message").trim().take(4000)

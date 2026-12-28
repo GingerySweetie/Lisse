@@ -32,9 +32,15 @@ class GrokRelayTest {
                 path.startsWith("/git/trees/") -> """{"tree":[{"path":"index.ts","sha":"$sha","mode":"100644"}]}"""
                 else -> error("unexpected URL $path")
             } },
-            post={ body ->
+            post=postMock@{ body ->
                 val input = JSONObject(body.getJSONArray("messages").getJSONObject(1).getString("content"))
-                val msg = JSONObject().put("content",next("Grok",input))
+                assertEquals("required",body.getString("tool_choice"))
+                assertFalse(body.getBoolean("parallel_tool_calls"))
+                val fn = body.getJSONArray("tools").getJSONObject(0).getJSONObject("function")
+                assertEquals("workshop_reply",fn.getString("name"))
+                val raw = next("Grok",input)
+                if (raw.startsWith("envelope:")) return@postMock raw.removePrefix("envelope:")
+                val msg = JSONObject().put("content",raw)
                 val choice = JSONObject().put("message",msg).put("finish_reason","stop")
                 JSONObject().put("choices",JSONArray().put(choice)).toString()
             },
@@ -122,8 +128,8 @@ class GrokRelayTest {
     @Test fun invalidActionsNeverDiscardStagedEdits() {
         runRoom(edit,pauseAfter=1)
         val before = room.getJSONArray("staged").toString()
-        failsWith("JSON"){ runRoom("{") }
-        failsWith("协议"){ runRoom("""{"action":"edit","message":"x","edits":[{}]}""") }
+        failsWith("JSON"){ runRoom("{","{") }
+        failsWith("协议"){ runRoom("{","""{"action":"edit","message":"x","edits":[{}]}""") }
         assertEquals(before,room.getJSONArray("staged").toString())
         runRoom(approve)
         assertTrue(room.getBoolean("approved"))
@@ -138,5 +144,43 @@ class GrokRelayTest {
         assertEquals("todo",tasks.getJSONObject(0).getString("status"))
         assertEquals("done",tasks.getJSONObject(1).getString("status"))
         assertEquals("a",room.getJSONArray("staged").getString(0))
+    }
+
+    private fun tool(raw: String, name: String = "workshop_reply"): String {
+        val fn = JSONObject().put("name",name).put("arguments",raw)
+        val msg = JSONObject().put("tool_calls",JSONArray().put(JSONObject().put("function",fn)))
+        val choice = JSONObject().put("message",msg).put("finish_reason","tool_calls")
+        return "envelope:" + JSONObject().put("choices",JSONArray().put(choice)).toString()
+    }
+
+    @Test fun structuredGrokEditAndReview() {
+        runRoom(discuss,tool(edit),approve)
+        assertEquals("Grok",room.getString("editor"))
+        assertTrue(room.getBoolean("approved"))
+    }
+
+    @Test fun onlyGrokRetriesAfterTruncation() {
+        runRoom(edit,"""envelope:{"choices":[{"finish_reason":"length"}],"usage":{"total_tokens":19}}""",tool(approve))
+        assertEquals(listOf("Codex","Grok","Grok"),speakers)
+        assertEquals(19L,room.getLong("tokens"))
+        assertEquals(1,room.getJSONArray("staged").length())
+        assertTrue(room.getBoolean("approved"))
+    }
+
+    @Test fun malformedThenFixedDoesNotReplayPatch() {
+        runRoom(discuss,tool("{"),tool(edit),approve)
+        assertEquals(2,room.getInt("grokCalls"))
+        assertEquals(1,room.getJSONArray("staged").length())
+    }
+
+    @Test fun foreignToolsAreNeverExecutedOrRetried() {
+        failsWith("名称"){ runRoom(edit,tool(approve,"shell")) }
+        assertEquals(2,speakers.size)
+        assertFalse(room.optBoolean("approved"))
+    }
+
+    @Test fun refusalDoesNotRetry() {
+        failsWith("过滤"){ runRoom(edit,"""envelope:{"choices":[{"finish_reason":"content_filter"}]}""") }
+        assertEquals(2,speakers.size)
     }
 }

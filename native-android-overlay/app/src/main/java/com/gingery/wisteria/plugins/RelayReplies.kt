@@ -5,10 +5,109 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 /** Only locally generated diagnostics may be copied to project history. */
-internal class RelayProblem(message: String) : Exception(message)
+internal class RelayProblem(message: String, val retryFormat: Boolean = false) : Exception(message)
 
 internal object RelayReplies {
     const val LIMIT = 128000
+    const val TOOL = "workshop_reply"
+
+    // Data only. Never execute a model-selected function.
+    fun grokTool(): JSONObject = JSONObject("""
+{
+  "type": "function",
+  "function": {
+    "name": "workshop_reply",
+    "description": "提交一次工房群聊动作。没有用到的数组传空数组。",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "message",
+        "tasks",
+        "read",
+        "edits"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "discuss",
+            "read",
+            "edit",
+            "approve",
+            "ask_user"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "owner",
+              "status"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string",
+                "enum": [
+                  "Codex",
+                  "Grok"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "todo",
+                  "doing",
+                  "done"
+                ]
+              }
+            }
+          }
+        },
+        "read": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "edits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "before",
+              "after"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "before": {
+                "type": "string"
+              },
+              "after": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+    """)
 
     fun completed(text: String, done: Boolean): String {
         if (!done) throw RelayProblem("Codex 响应流提前结束，未收到完成标记")
@@ -39,13 +138,26 @@ internal object RelayReplies {
         val choice = envelope.optJSONArray("choices")?.optJSONObject(0)
             ?: throw RelayProblem("Grok 接口缺少 choices，未取得回复")
         when (choice.optString("finish_reason")) {
-            "stop" -> Unit
-            "length","max_tokens" -> throw RelayProblem("Grok 回复被截断，请把修改拆成小块")
+            "stop","tool_calls" -> Unit
+            "length","max_tokens" -> throw RelayProblem("Grok 回复被截断，请把修改拆成小块",true)
             "content_filter" -> throw RelayProblem("Grok 回复被过滤")
             else -> throw RelayProblem("Grok 未正常结束回复")
         }
-        return choice.optJSONObject("message")?.opt("content") as? String
-            ?: throw RelayProblem("Grok 接口缺少回复正文")
+        val message = choice.optJSONObject("message") ?: throw RelayProblem("Grok 接口缺少 message")
+        val calls = message.optJSONArray("tool_calls")
+        if (calls != null && calls.length() > 0) {
+            if (calls.length() != 1) throw RelayProblem("Grok 返回多个动作，本轮未执行",true)
+            val fn = calls.optJSONObject(0)?.optJSONObject("function")
+            if (fn == null || fn.optString("name") != TOOL) throw RelayProblem("Grok 动作名称不匹配，本轮未执行")
+            return when (val args = fn.opt("arguments")) {
+                is String -> args
+                is JSONObject -> args.toString()
+                else -> throw RelayProblem("Grok 动作缺少参数",true)
+            }
+        }
+        if (choice.optString("finish_reason") == "tool_calls") throw RelayProblem("Grok 返回空动作",true)
+        if (message.optString("refusal","").isNotBlank() && !message.isNull("refusal")) throw RelayProblem("Grok 未接受请求")
+        return message.opt("content") as? String ?: throw RelayProblem("Grok 接口缺少回复正文")
     }
 
     fun action(raw: String, who: String): JSONObject {
