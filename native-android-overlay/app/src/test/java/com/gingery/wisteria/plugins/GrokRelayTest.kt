@@ -91,4 +91,52 @@ class GrokRelayTest {
         assertEquals(8,speakers.size)
         assertTrue(room.getString("phase").contains("上限"))
     }
+
+    private fun failsWith(part:String, call:()->Unit) {
+        try { call(); fail("expected failure") }
+        catch (e: RelayProblem) { assertTrue(e.message.orEmpty().contains(part)) }
+    }
+
+    @Test fun longCompleteCodexReplyIsAccepted() {
+        val raw = edit.replace("export {}", "a".repeat(19000))
+        assertEquals(raw,RelayReplies.completed(raw,true))
+        runRoom(raw,approve)
+        assertTrue(room.getBoolean("approved"))
+        assertEquals(19000,room.getJSONArray("staged").getJSONObject(0).getString("content").length)
+    }
+
+    @Test fun codexStreamFailuresAreDistinct() {
+        failsWith("完成标记"){RelayReplies.completed("partial",false)}
+        failsWith("没有返回文本"){RelayReplies.completed(" ",true)}
+        failsWith("超过"){RelayReplies.completed("x".repeat(RelayReplies.LIMIT + 1),true)}
+    }
+
+    @Test fun grokTruncationKeepsReportedUsage() {
+        var used = 0L
+        failsWith("截断") {
+            RelayReplies.grokEnvelope("""{"choices":[{"finish_reason":"length"}],"usage":{"total_tokens":321}}"""){used=it}
+        }
+        assertEquals(321L,used)
+    }
+
+    @Test fun invalidActionsNeverDiscardStagedEdits() {
+        runRoom(edit,pauseAfter=1)
+        val before = room.getJSONArray("staged").toString()
+        failsWith("JSON"){ runRoom("{") }
+        failsWith("协议"){ runRoom("""{"action":"edit","message":"x","edits":[{}]}""") }
+        assertEquals(before,room.getJSONArray("staged").toString())
+        runRoom(approve)
+        assertTrue(room.getBoolean("approved"))
+    }
+
+    @Test fun interruptKeepsDoneTasksAndDrafts() {
+        val tasks = JSONArray("""[{"status":"doing"},{"status":"done"}]""")
+        room.put("tasks",tasks).put("running",true).put("processing","Grok").put("staged",JSONArray().put("a"))
+        RelayReplies.interrupted(room)
+        assertFalse(room.getBoolean("running"))
+        assertFalse(room.has("processing"))
+        assertEquals("todo",tasks.getJSONObject(0).getString("status"))
+        assertEquals("done",tasks.getJSONObject(1).getString("status"))
+        assertEquals("a",room.getJSONArray("staged").getString(0))
+    }
 }

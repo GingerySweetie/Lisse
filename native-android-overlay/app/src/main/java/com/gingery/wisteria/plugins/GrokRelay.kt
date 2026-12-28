@@ -14,6 +14,7 @@ internal class GrokRelay(
     val snapshot: () -> JSONObject,
     val checkpoint: (JSONObject, Int, Boolean) -> Boolean,
     val guard: () -> Unit,
+    val recordUsage: (Long) -> Unit = {},
 ) {
     private val index = linkedMapOf<String, String>()
     private val sources = linkedMapOf<String, String>()
@@ -26,14 +27,14 @@ internal class GrokRelay(
             lower.substringAfterLast('.') in setOf("ts","tsx","js","jsx","css","html","vue","kt","java","md","mjs","cjs","json","xml","swift","rs","py","scss","gradle","kts","yaml","yml") &&
             listOf("credential","secret","google-services.json","private_key","service-account","keystore","local.properties").none { lower.contains(it) }
     }
-    private fun parse(raw: String) = JSONObject(raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim())
     private fun read(path: String) {
         if (path in sources) return
         val sha = index[path] ?: error("unknown path")
         val blob = JSONObject(get("/git/blobs/$sha"))
         val bytes = Base64.decode(blob.getString("content"),Base64.DEFAULT)
         val text = bytes.decodeToString(throwOnInvalidSequence = true)
-        require(text.length <= 180000 && sources.values.sumOf { it.length } + text.length <= 260000 && '\u0000' !in text)
+        if (sources.values.sumOf { it.length } + text.length > 300000) throw RelayProblem("已加载源码超过 300000 字符，请缩小任务范围")
+        require(text.length <= 180000 && '\u0000' !in text)
         sources[path] = text
         originals[path] = text
     }
@@ -42,14 +43,12 @@ internal class GrokRelay(
         val rules = rulesFor("Grok")
         val messages = JSONArray().put(JSONObject().put("role","system").put("content",rules))
             .put(JSONObject().put("role","user").put("content",data.toString()))
-        val response = JSONObject(post(JSONObject().put("model",model).put("messages",messages).put("stream",false)))
-        response.optJSONObject("usage")?.let {
-            tokens += it.optLong("total_tokens")
-
+        val response = post(JSONObject().put("model",model).put("messages",messages).put("stream",false))
+        val raw = RelayReplies.grokEnvelope(response) { amount ->
+            tokens += amount
+            recordUsage(tokens)
         }
-        val choice = response.getJSONArray("choices").getJSONObject(0)
-        require(choice.optString("finish_reason") == "stop")
-        return parse(choice.getJSONObject("message").getString("content"))
+        return RelayReplies.action(raw,"Grok")
     }
 
     fun run(base: String) {
@@ -104,6 +103,9 @@ internal class GrokRelay(
                 if (checkpoint(meta.put("phase","本次请求达到上限，可继续"),seen,true)) return
                 continue
             }
+            meta.put("processing",who).put("requestStart",System.currentTimeMillis())
+                .put("codexCalls",codex + (if (who == "Codex") 1 else 0))
+                .put("grokCalls",grokCalls + (if (who == "Grok") 1 else 0))
             if (checkpoint(meta,seen,false)) return
             val history = room.getJSONArray("lines")
             val recent = JSONArray()
@@ -114,7 +116,7 @@ internal class GrokRelay(
                 .put("files",JSONObject().apply { sources.forEach { (path, text) -> put(path,text) } })
             val reply = if (who == "Codex") {
                 codex++
-                parse(ask(rulesFor(who),data))
+                RelayReplies.action(ask(rulesFor(who),data),who)
             } else {
                 grokCalls++
                 grok(data)
@@ -123,7 +125,9 @@ internal class GrokRelay(
             val action = reply.getString("action")
             val message = reply.getString("message").trim().take(4000)
             require(message.isNotEmpty() && action in listOf("discuss","read","edit","approve","ask_user"))
-            val delta = JSONObject().put("tokens",tokens).put("next",peer)
+            val delta = JSONObject().put("next",peer)
+            if (tokens > 0) delta.put("tokens",tokens)
+            delta
                 .put("message",JSONObject().put("who",who).put("text",message))
                 .put("phase","交给 " + peer).put("codexCalls",codex).put("grokCalls",grokCalls)
             feedback = ""
@@ -210,7 +214,7 @@ internal class GrokRelay(
                 changes.put(JSONObject().put("path",path).put("before",old.substring(from,old.length-trim))
                     .put("after",text.substring(from,text.length-trim)))
             }
-            if (changes.toString().length > 180000) error("oversize")
+            if (changes.toString().length > 180000) throw RelayProblem("差异超过 180000 字符，已保留上次暂存，请拆分任务")
             val staged = JSONArray()
             for ((path,text) in sources) if (text != originals[path])
                 staged.put(JSONObject().put("path",path).put("content",text))
@@ -224,5 +228,5 @@ internal class GrokRelay(
 你们都可质疑、分工、亲自修改和复核。首轮先拆任务。用简短中文直接和对方交流具体结论与问题，不写内部推理。仅返回 JSON：
 {"action":"discuss","message":"给同事或用户的消息","tasks":[{"title":"任务","owner":"Codex","status":"doing"}]}
 tasks 为完整任务板，可省略，owner 为 Codex 或 Grok，status 为 todo/doing/done。
-每次只选一种 action。discuss 交给同伴答复或执行。read 加 read 路径数组（最多四个），然后自己继续。edit 加 edits 数组，每项含 path、before、after，按顺序逐字唯一替换，先读再改，仅新文件可用空 before。edit 后对方复核。approve 仅用于已检查同伴的真实变更且满足要求。ask_user 仅用于需要用户决定、缺少信息或纯讨论已结束。不要空转。"""
+回复仅含一个 JSON 对象，优先用小块精确替换，勿整份重写大文件。每次只选一种 action。discuss 交给同伴答复或执行。read 加 read 路径数组（最多四个），然后自己继续。edit 加 edits 数组，每项含 path、before、after，按顺序逐字唯一替换，先读再改，仅新文件可用空 before。edit 后对方复核。approve 仅用于已检查同伴的真实变更且满足要求。ask_user 仅用于需要用户决定、缺少信息或纯讨论已结束。不要空转。"""
 }

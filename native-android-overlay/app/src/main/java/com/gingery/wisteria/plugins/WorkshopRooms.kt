@@ -33,7 +33,8 @@ internal class WorkshopRooms(context: Context) {
         val room = JSONObject(file(id).readFully().decodeToString())
         require(room.getString("roomId") == id)
         if (room.optBoolean("running")) room.put("phase","上次运行中断，可继续")
-        return room.put("running",false).put("pausing",false)
+        RelayReplies.interrupted(room)
+        return room
     }
     fun remove(id: String) = file(id).delete()
     fun ids() = root.listFiles()?.filter { it.name.length == 36 }?.sortedByDescending { it.lastModified() }?.map { it.name }.orEmpty()
