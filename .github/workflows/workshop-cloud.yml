@@ -20,12 +20,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
             scripts/workshop-cloud.mjs
             scripts/workshop-cloud.test.mjs
       - name: Verify relay without secrets
         run: node --test scripts/workshop-cloud.test.mjs
-          sparse-checkout-cone-mode: false
       - name: Cursor build and Codex review
         env:
           GH_WORKSHOP: ${{ github.token }}
