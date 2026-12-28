@@ -11,6 +11,7 @@ class GrokRelayTest {
     private val speakers = mutableListOf<String>()
     private var headReads = 0
     private val edit = """{"action":"edit","message":"edit","edits":[{"path":"new.ts","before":"","after":"export {}"}]}"""
+    private val reviewDone = """{"action":"approve","message":"verified","tasks":[{"title":"fix","owner":"Codex","status":"done"}]}"""
     private val approve = """{"action":"approve","message":"reviewed"}"""
     private val discuss = """{"action":"discuss","message":"question","tasks":[{"title":"fix","owner":"Codex","status":"doing"}]}"""
 
@@ -70,7 +71,7 @@ class GrokRelayTest {
     @Test fun resumeUsesPinnedRevisionAndSharedTaskList() {
         runRoom(discuss,edit,pauseAfter=2)
         assertFalse(room.optBoolean("approved"))
-        runRoom(approve)
+        runRoom(reviewDone)
         assertEquals(1,headReads)
         assertEquals(listOf("Codex","Grok","Codex"),speakers)
         assertEquals("Grok",room.getString("editor"))
@@ -93,10 +94,27 @@ class GrokRelayTest {
         assertFalse(room.optBoolean("approved"))
     }
 
-    @Test fun budgetStopsDiscussion() {
+    @Test fun unfinishedChecklistBlocksEarlyApproval() {
+        runRoom(discuss, edit, approve, reviewDone)
+        assertEquals(4,speakers.size)
+        assertTrue(room.getBoolean("approved"))
+    }
+
+    @Test fun workingBeyondBothOldLimitsReachesReview() {
+        room.put("next","Grok")
+        val edits = Array(26) { edit.replace("new.ts","file$it.ts") }
+        runRoom(*edits,approve)
+        assertEquals(14,room.getInt("grokCalls"))
+        assertEquals(13,room.getInt("codexCalls"))
+        assertTrue(room.getBoolean("approved"))
+        assertEquals(26,room.getJSONArray("staged").length())
+    }
+
+    @Test fun stalledDiscussionStops() {
         runRoom(*Array(8) { discuss })
         assertEquals(8,speakers.size)
-        assertTrue(room.getString("phase").contains("上限"))
+        assertTrue(room.getBoolean("stalled"))
+        assertFalse(room.optBoolean("approved"))
     }
 
     @Test fun splitArgumentsAndUsage() {
@@ -182,7 +200,7 @@ class GrokRelayTest {
     }
 
     @Test fun structuredGrokEditAndReview() {
-        runRoom(discuss,tool(edit),approve)
+        runRoom(discuss,tool(edit),reviewDone)
         assertEquals("Grok",room.getString("editor"))
         assertTrue(room.getBoolean("approved"))
     }
@@ -196,7 +214,7 @@ class GrokRelayTest {
     }
 
     @Test fun malformedThenFixedDoesNotReplayPatch() {
-        runRoom(discuss,tool("{"),tool(edit),approve)
+        runRoom(discuss,tool("{"),tool(edit),reviewDone)
         assertEquals(2,room.getInt("grokCalls"))
         assertEquals(1,room.getJSONArray("staged").length())
     }

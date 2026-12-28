@@ -76,7 +76,8 @@ class WorkshopService : Service() {
                 }
             }
             pending = input
-            state.put("running",true).put("pausing",false).put("phase","准备中").put("codexCalls",0).put("grokCalls",0)
+            state.remove("stopReason")
+            state.put("stalled",false).put("running",true).put("pausing",false).put("phase","准备中").put("codexCalls",0).put("grokCalls",0)
             try {
                 save()
                 if (grok) catalog = disk.list()
@@ -138,7 +139,9 @@ class WorkshopService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(channel,"工房任务结果",NotificationManager.IMPORTANCE_DEFAULT))
         }
+        val roomKey = state.optString("roomId")
         val builder = NotificationCompat.Builder(this,channel)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(result))
             .setSmallIcon(android.R.drawable.stat_notify_more)
             .setContentTitle("炼金工房 · Codex × Grok")
             .setContentText(result)
@@ -146,10 +149,10 @@ class WorkshopService : Service() {
         packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
             launch.putExtra("workshopRoom",state.optString("roomId"))
             launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            builder.setContentIntent(PendingIntent.getActivity(this,ID + 1,launch,
+            builder.setContentIntent(PendingIntent.getActivity(this,roomKey.hashCode(),launch,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }
-        manager.notify(ID + 1,builder.build())
+        manager.notify(roomKey, ID + 1,builder.build())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -165,6 +168,7 @@ class WorkshopService : Service() {
         val cancel = PendingIntent.getService(this, ID, Intent(this,WorkshopService::class.java).setAction("stop"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val grok = snapshot().optBoolean("grok")
+        if (grok) getSystemService(NotificationManager::class.java).cancel(snapshot().optString("roomId"), ID + 1)
         val notice = NotificationCompat.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(if (grok) "炼金工房 · Codex × Grok" else "炼金工房 · Codex × Cursor")
@@ -200,6 +204,17 @@ class WorkshopService : Service() {
                         }
                         synchronized(Companion) {
                             job.closed = true
+                            if (grok && !job.cancelled.get()) {
+                                val reason = when {
+                                    hint.contains("3 小时") -> "已运行 3 小时"
+                                    hint.contains("429") -> "服务限流或额度不足"
+                                    hint.contains("401") || hint.contains("403") -> "请检查登录和授权"
+                                    e is RelayProblem -> "模型回复异常"
+                                    e is java.io.IOException || hint.contains("中断") || hint.contains("读取失败") -> "连接中断"
+                                    else -> "执行出错，请查看工房记录"
+                                }
+                                state.put("stopReason",reason).put("phase","未完成 · $reason")
+                            }
                             if (state.optBoolean("grok")) state.put("feedback","上一轮未完成：$hint。保留当前暂存，按协议返回小块修改。")
                             append("工房",if (actor.isBlank() || hint.startsWith(actor)) hint else "$actor · $hint")
                         }
@@ -211,11 +226,11 @@ class WorkshopService : Service() {
                             if (grok && !job.cancelled.get()) {
                                 val result = when {
                                     saved.isFailure -> "保存失败，请返回工房检查"
-                                    state.optBoolean("waiting") -> "需要你回复，打开工房查看"
+                                    state.optBoolean("waiting") -> "等待你回复 · 点此查看问题"
                                     state.optBoolean("approved") -> "复核通过，等待你确认提交"
-                                    state.optString("phase").contains("上限") -> "本轮达到上限，可回工房继续"
+                                    state.optBoolean("stalled") || state.has("stopReason") -> state.optString("phase") + "，点此查看"
                                     state.optString("phase") == "已暂停" -> "项目已暂停"
-                                    else -> "接力中断，打开工房查看进度"
+                                    else -> "未完成 · 接力中断，点此查看进度"
                                 }
                                 runCatching { notifyResult(result) }
                             }
