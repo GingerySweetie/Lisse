@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 const codex = x => x.user?.login === 'chatgpt-codex-connector[bot]' && x.user.type === 'Bot'
-const check = (ok, reason) => { if (!ok) throw new Error(reason) }
+class RelayFailure extends Error {}
+const check = (ok, reason) => { if (!ok) throw new RelayFailure(reason) }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 export async function relay(event, env, request = fetch, wait = sleep) {
@@ -30,7 +31,7 @@ export async function relay(event, env, request = fetch, wait = sleep) {
         })
       } catch {
         if (!data && n < 2) { await wait(5000); continue }
-        throw new Error(service + ' 网络异常，请核对云端进度，未重发写请求')
+        throw new RelayFailure(service + ' 网络异常，请核对云端进度，未重发写请求')
       }
       if (!data && res.status >= 500 && n < 2) { await wait(5000); continue }
       check(res.ok, service + ' HTTP ' + res.status)
@@ -65,7 +66,7 @@ export async function relay(event, env, request = fetch, wait = sleep) {
         await active()
         result = await cursor(agent + '/runs/' + run)
         if (result.status === 'FINISHED') break
-        check(['CREATING','RUNNING','QUEUED','PENDING','STARTING'].includes(result.status),'Cursor 未完成，请检查云端运行')
+        check(['CREATING','WAITING_FOR_BACKGROUND_WORK','RUNNING','QUEUED','PENDING','STARTING'].includes(result.status),'Cursor 未完成，请检查云端运行')
         await wait(30000)
       }
       const prUrl = result.git?.branches?.find(b=>b.prUrl)?.prUrl ||
@@ -116,9 +117,9 @@ export async function relay(event, env, request = fetch, wait = sleep) {
       await note('已交回原 Cursor Agent 处理 '+lines.length+' 条意见。')
     }
   } catch (e) {
-    const reason = e.message?.slice(0,160) || '未知错误'
+    const reason = e instanceof RelayFailure ? e.message : '服务返回异常，请检查 Actions 日志'
     await note('未完成 · '+reason).catch(()=>{})
-    throw e
+    throw new Error(reason)
   }
 }
 

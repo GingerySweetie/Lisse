@@ -1,3 +1,4 @@
+import CloudWorkshop from '../components/CloudWorkshop';
 import BackgroundWorkshop from '../components/BackgroundWorkshop';
 import { runBridge, type RelayLine } from '../lib/workshop/bridge';
 import { useState, useRef, useEffect, useCallback } from 'react';
@@ -144,6 +145,7 @@ export default function WorkshopPage({notificationRoom}: {notificationRoom?:stri
     getSettings().then(setSettings);
   }, []);
 
+  const [cloud,setCloud] = useState(() => !notificationRoom && localStorage.getItem('workshop_cloud_tab') === '1');
   const [mode, setMode] = useState<Mode>(() => notificationRoom ? "duo" : initialMode());
   const engine: Engine = mode === 'local' ? 'local' : 'cursor';
   const relay = mode === 'relay';
@@ -970,6 +972,10 @@ export default function WorkshopPage({notificationRoom}: {notificationRoom?:stri
           Beta
         </span>
         <div className="flex-1" />
+        <button type="button" className="btn-secondary text-xs" disabled={live || runState === 'running'} onClick={() => {
+          localStorage.setItem('workshop_cloud_tab',cloud ? '0' : '1');
+          setCloud(!cloud);
+        }}>{cloud ? '返回本机' : '云端协作'}</button>
         {(isConnected || cursorRepoUrl) && (
           <span className="hidden items-center gap-1.5 text-xs text-ink-500 md:flex">
             <div className={`h-1.5 w-1.5 rounded-full ${engine === 'cursor' ? 'bg-sky-500' : 'bg-emerald-500'}`} />
@@ -980,6 +986,8 @@ export default function WorkshopPage({notificationRoom}: {notificationRoom?:stri
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-4 px-3 py-4 md:px-6">
+          {cloud && <CloudWorkshop token={ghToken.trim()} repository={repoInput} />}
+          <div hidden={cloud} className="space-y-4">
           {duo && <button type="button" className="text-xs text-ink-500" aria-expanded={settingsOpen || !savedDuo}
             onClick={() => setSettingsOpen(v => !v)}>⚙ 引擎、密钥与仓库 · {savedDuo ? settingsOpen ? '收起' : '已配置' : '首次设置'}</button>}
           <div hidden={duo && savedDuo && !settingsOpen} className="space-y-3">
@@ -1203,6 +1211,7 @@ export default function WorkshopPage({notificationRoom}: {notificationRoom?:stri
               repoInfo={repoInfo}
             />
           )}
+          </div>
         </div>
       </div>
     </div>
