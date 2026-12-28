@@ -254,7 +254,11 @@ class WorkshopService : Service() {
             var waiting = false
             while (true) {
                 guard()
-                val offline = runCatching { network.activeNetwork == null }.getOrDefault(false)
+                val offline = runCatching {
+                    val active = network.activeNetwork
+                    active == null || network.getNetworkCapabilities(active)
+                        ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
+                }.getOrDefault(false)
                 if (!offline) break
                 if (!waiting) update("phase","等待网络，恢复后自动继续")
                 waiting = true
