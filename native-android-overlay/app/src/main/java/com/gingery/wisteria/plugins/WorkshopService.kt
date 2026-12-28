@@ -124,7 +124,11 @@ class WorkshopService : Service() {
             pending = null
             worker?.cancelled?.set(true)
             worker?.runner?.interrupt()
-            if (worker == null) state.put("running",false)
+            if (worker == null) {
+                RelayReplies.interrupted(state)
+                state.put("phase","已停止")
+                save()
+            }
         }
     }
     override fun onBind(intent: Intent?): IBinder? = null
@@ -157,16 +161,25 @@ class WorkshopService : Service() {
                     try { job.run() }
                     catch (e: Exception) {
                         update("phase",if (job.cancelled.get()) "已停止" else "中断，可继续")
-                        append("工房", when {
+                        val actor = snapshot().optString("processing")
+                        val hint = when {
                             job.cancelled.get() -> "接力已停止"
+                            e is RelayProblem -> e.message ?: "回复异常"
+                            e is java.net.SocketTimeoutException -> "网络请求超时，未自动重发"
+                            e is org.json.JSONException -> "仓库或本机快照数据解析失败"
                             e is RelayError -> e.message ?: "任务失败"
-                            e is ChatGptResponsesClient.ResponsesHttpException -> "订阅请求失败，请检查登录、模型与额度"
+                            e is ChatGptResponsesClient.ResponsesHttpException -> "Codex 订阅 HTTP ${e.status}，请检查登录、模型与额度"
                             e is java.io.IOException -> "网络中断，请先核对云端进度，未自动重发"
-                            else -> "接力中断，请检查登录、订阅权限及返回格式"
-                        })
+                            else -> "接力中断（${e.javaClass.simpleName}），请检查登录及项目配置"
+                        }
+                        synchronized(Companion) {
+                            job.closed = true
+                            if (state.optBoolean("grok")) state.put("feedback","上一轮未完成：$hint。保留当前暂存，按协议返回小块修改。")
+                            append("工房",if (actor.isBlank() || hint.startsWith(actor)) hint else "$actor · $hint")
+                        }
                     } finally {
                         synchronized(Companion) {
-                            state.put("running",false)
+                            RelayReplies.interrupted(state)
                             state.put("pausing",false)
                             runCatching { save() }.onFailure { append("工房","本机保存失败，请检查存储空间") }
                             worker = null
@@ -240,14 +253,18 @@ class WorkshopService : Service() {
             ChatGptResponsesClient().streamResponses(token,body,ChatGptResponsesClient.StreamSession()) { event ->
                 guard()
                 when (event.optString("type")) {
-                    "response.output_text.delta" -> text.append(event.optString("delta"))
+                    "response.output_text.delta" -> {
+                        text.append(event.optString("delta"))
+                        if (text.length > RelayReplies.LIMIT) throw RelayProblem("Codex 回复超出字符上限，请拆分修改")
+                    }
+                    "response.output_text.done" -> if (text.isEmpty()) text.append(event.optString("text"))
+                    "response.incomplete" -> throw RelayProblem("Codex 回复被截断，请分批修改")
                     "response.completed" -> done = true
                     "response.failed","error" -> throw RelayError("订阅请求未完成，请检查额度")
                 }
             }
             guard()
-            if (!done || text.isBlank() || text.length > 8000) throw RelayError("Codex 返回不完整或过长")
-            return text.toString().trim()
+            return RelayReplies.completed(text.toString(),done)
         }
         fun task() = synchronized(Companion) {
             (listOf(args.getString("task")) + extra).joinToString("\n用户补充（最新优先）：")
@@ -270,6 +287,10 @@ class WorkshopService : Service() {
                             guard()
                             val stale = seen != state.getJSONArray("notes").length()
                             if (!stale && delta.has("message")) state.remove("direct")
+                            if (delta.has("notice")) {
+                                append("工房",delta.getString("notice"))
+                                delta.remove("notice")
+                            }
                             val message = delta.optJSONObject("message")
                             if (message != null) append(message.getString("who"),message.getString("text"))
                             delta.remove("message")
@@ -287,6 +308,7 @@ class WorkshopService : Service() {
                             closed
                         }
                     },
+                    recordUsage = { update("tokens",it) },
                     guard = ::guard
                 ).run(base)
                 return

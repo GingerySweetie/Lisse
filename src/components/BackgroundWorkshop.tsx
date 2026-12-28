@@ -4,6 +4,7 @@ import ChatGptAuth from '../lib/native/chatgpt-auth';
 import { batchCommit, createBranch } from '../lib/workshop/github';
 
 type Status = {
+  requestStart?:number; processing?:string;
   approvalId?:string; roomId?:string; phase?:string; waiting?:boolean; pausing?:boolean; approved?:boolean;
   rooms?:{id:string; repo:string; title:string}[];
   tasks?:{owner:string; title:string; status:'todo'|'doing'|'done'}[];
@@ -157,6 +158,12 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
         <strong className="text-sm">Codex · {peer} · 我</strong>
         <span aria-live="polite">{hasRoom ? status.phase : status.running ? '运行中' : '等待任务'}</span>
       </div>
+      {hasRoom && status.running && status.requestStart && <p role="status" className="text-ink-600">
+        {status.processing} 本轮已等待 {Math.max(0,Math.floor((Date.now()-status.requestStart)/1000))} 秒 · 请求次数 Codex {status.codexCalls ?? 0}/4 · Grok {status.grokCalls ?? 0}/12
+      </p>}
+      {hasRoom && !status.running && status.phase?.includes('中断') && <p role="alert" className="text-amber-800">
+        已停止，保留 {status.staged?.length ?? 0} 个暂存文件。可直接继续，或点名并填写接手要求。
+      </p>}
       {config.grok && <p className="text-ink-500">每次启动最多 4 次 Codex、12 次 Grok 请求，最长 3 小时。项目保存在本机，重启后手动继续。复核通过后才能提交。</p>}
       {!config.grok && <p>Cursor 后台接力最多 3 轮、3 小时。记录仅在当前进程保留。</p>}
       {wrongRepo && <p role="alert">请先连接项目仓库 {status.repo}，再继续。</p>}
@@ -188,7 +195,7 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
       {!other && <div className="flex flex-wrap gap-2">
         {status.agent && <a className="underline" href={'https://cursor.com/agents/'+status.agent} target="_blank" rel="noopener noreferrer">Cursor 任务 ↗</a>}
         {status.pr && <a className="underline" href={status.pr} target="_blank" rel="noopener noreferrer">查看 PR ↗</a>}
-        {status.tokens != null && <span>此任务累计 {status.tokens.toLocaleString()} tokens</span>}
+        {status.tokens ? <span>{peer} 已记录 {status.tokens.toLocaleString()} tokens</span> : <span>{peer} 用量暂无读数</span>}
       </div>}
       {!other && config.grok && !status.running && !!status.staged?.length && <>
         <p>{status.repo} · {status.baseSha?.slice(0,8)} · 仅静态复核，未执行测试</p>
