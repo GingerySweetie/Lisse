@@ -15,6 +15,7 @@
     "test:history-window": "node --experimental-strip-types --test scripts/test-history-window.mjs",
     "test:claude-memory-import": "node --experimental-strip-types --test scripts/test-claude-memory-import.mjs",
     "test:memory-keyword": "node --experimental-strip-types --test scripts/test-memory-keyword.mjs",
+    "test:wisteria-memory": "node --experimental-strip-types --test scripts/test-wisteria-memory.mjs",
     "test:thinking-policy": "node --experimental-strip-types --test scripts/test-thinking-policy.mjs",
     "test:clawd-mood": "node --experimental-strip-types --test scripts/test-clawd-mood.mjs",
     "test:cursor-api": "node --experimental-strip-types --test scripts/test-cursor-api.mjs",

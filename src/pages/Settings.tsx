@@ -1211,6 +1211,57 @@ function MemorySettings() {
         />
         <span className="text-sm text-ink-900">启用记忆系统</span>
       </label>
+      <p className="mt-1 text-[11px] font-light text-ink-500">
+        关闭后不会提取、检索或注入记忆，也不会跑维护任务；已有数据会保留，除非你主动删除。
+        没有嵌入模型时，仍会用本地规则保存和召回。
+      </p>
+
+      <label className="mt-3 flex flex-col gap-1 text-sm">
+        <span className="text-xs font-medium text-ink-500">记忆注入量</span>
+        <select
+          value={s.memoryBudgetMode ?? 'balanced'}
+          onChange={(e) =>
+            update({
+              memoryBudgetMode: e.target.value as 'light' | 'balanced' | 'deep',
+            })
+          }
+          className="rounded-lg border border-lavender-200 bg-white px-3 py-2"
+        >
+          <option value="light">轻量</option>
+          <option value="balanced">均衡</option>
+          <option value="deep">深度回忆</option>
+        </select>
+      </label>
+
+      <label className="mt-2 flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={s.memoryAutoMaintain !== false}
+          onChange={(e) => update({ memoryAutoMaintain: e.target.checked })}
+          className="h-4 w-4 accent-lavender-400"
+        />
+        <span className="text-sm text-ink-900">空闲时自动整理记忆</span>
+      </label>
+
+      <label className="mt-2 flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={!!s.memoryShareUserFacts}
+          onChange={(e) => update({ memoryShareUserFacts: e.target.checked })}
+          className="h-4 w-4 accent-lavender-400"
+        />
+        <span className="text-sm text-ink-900">允许跨人格共享用户通用事实</span>
+      </label>
+
+      <label className="mt-2 flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={!!s.memoryDiagnosticsEnabled}
+          onChange={(e) => update({ memoryDiagnosticsEnabled: e.target.checked })}
+          className="h-4 w-4 accent-lavender-400"
+        />
+        <span className="text-sm text-ink-900">记录本机记忆诊断（默认关闭）</span>
+      </label>
 
       <label className="mt-2 flex items-start gap-2">
         <input
