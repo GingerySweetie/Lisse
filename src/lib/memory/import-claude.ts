@@ -5,6 +5,8 @@ import { embed } from '../../api/embedding';
 import { db, getSettings } from '../../db';
 import type { MemoryFact } from '../../types';
 import { newId } from '../id';
+import { insertNovelFacts, hasTombstone } from './store';
+import { hydrateFact, layerForCategory } from './model';
 import {
   parseClaudeMemoriesExport,
   type ClaudeMemoryAtom,
@@ -101,24 +103,38 @@ export async function importClaudeMemories(
 
   opts.onProgress?.({ phase: 'write', done: 0, total: atoms.length });
   const now = Date.now();
-  const rows: MemoryFact[] = atoms.map((a, i) => ({
-    id: newId(),
-    personaId: opts.personaId,
-    conversationId: 'claude-memory-import',
-    messageId: a.source,
-    text: a.text,
-    category: a.category,
-    embedding: vectors[i] ?? [],
-    embeddingModel: vectors[i] ? model! : '',
-    pinned: opts.respectPinned === false ? false : a.pinned,
-    createdAt: now + i,
-    updatedAt: now + i,
-  }));
+  const rows: MemoryFact[] = [];
+  for (let i = 0; i < atoms.length; i++) {
+    const a = atoms[i]!;
+    if (await hasTombstone(opts.personaId, a.text)) {
+      skippedDupes += 1;
+      continue;
+    }
+    rows.push(
+      hydrateFact({
+        id: newId(),
+        personaId: opts.personaId,
+        conversationId: 'claude-memory-import',
+        messageId: a.source,
+        text: a.text,
+        category: a.category,
+        embedding: vectors[i] ?? [],
+        embeddingModel: vectors[i] ? model! : '',
+        pinned: opts.respectPinned === false ? false : a.pinned,
+        createdAt: now + i,
+        updatedAt: now + i,
+        layer: layerForCategory(a.category),
+        sourceType: 'import',
+        sourcePersonaId: opts.personaId,
+        status: 'active',
+      }),
+    );
+  }
 
   const WRITE_CHUNK = 100;
   for (let i = 0; i < rows.length; i += WRITE_CHUNK) {
     if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    await db.memoryFacts.bulkAdd(rows.slice(i, i + WRITE_CHUNK));
+    await insertNovelFacts(rows.slice(i, i + WRITE_CHUNK));
     opts.onProgress?.({
       phase: 'write',
       done: Math.min(i + WRITE_CHUNK, rows.length),

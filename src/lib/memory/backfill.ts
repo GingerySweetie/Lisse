@@ -9,6 +9,10 @@ import type {
 import { newId } from '../id';
 import { embed } from '../../api/embedding';
 import { runExtractorBatch, type RawFact } from './extract';
+import { extractLocalFacts } from './extract-local';
+import { insertNovelFacts } from './store';
+import { hydrateFact, layerForCategory } from './model';
+import { normalizeMemoryText } from './normalize';
 
 /** Per-message char cap inside each batch block (keeps the prompt bounded
  *  even when the user's been writing literary passages). */
@@ -74,11 +78,8 @@ export async function backfillConversations(args: {
     ? await db.endpoints.get(settings.embeddingEndpointId)
     : undefined;
   const embeddingModel = settings.embeddingModel;
-  if (!extractorEp || !extractorModel) {
-    throw new Error('未配置事实抽取 endpoint / 模型，先去设置里选。');
-  }
-  if (!embeddingEp || !embeddingModel) {
-    throw new Error('未配置嵌入 endpoint / 模型，先去设置里选。');
+  if ((!extractorEp || !extractorModel) && !settings.memoryEnabled) {
+    throw new Error('请先开启记忆系统。');
   }
 
   const results: BackfillResult[] = [];
@@ -123,11 +124,22 @@ export async function backfillConversations(args: {
           factsAddedTotal,
           phase: 'extracting',
         });
-        const raw = await runExtractorBatch(extractorEp, extractorModel, {
+        const userBlob = batches[bi]
+          .filter((m) => m.role === 'user')
+          .map((m) => m.content)
+          .join('\n');
+        let raw: RawFact[] = extractLocalFacts(userBlob, {
+          now: batches[bi][0]?.createdAt,
           personaName: persona.name,
-          block,
-          signal,
         });
+        if (extractorEp && extractorModel) {
+          const worker = await runExtractorBatch(extractorEp, extractorModel, {
+            personaName: persona.name,
+            block,
+            signal,
+          });
+          raw = [...raw, ...worker];
+        }
         if (raw.length === 0) continue;
 
         onProgress?.({
@@ -221,15 +233,23 @@ async function embedAndStore(args: {
   persona: Persona;
   conversation: Conversation;
   batchMessages: Message[];
-  embeddingEp: Endpoint;
-  embeddingModel: string;
+  embeddingEp?: Endpoint;
+  embeddingModel?: string | null;
 }): Promise<number> {
   const { facts, persona, conversation, batchMessages, embeddingEp, embeddingModel } = args;
-  const { vectors } = await embed({
-    endpoint: embeddingEp,
-    model: embeddingModel,
-    inputs: facts.map((f) => f.text),
-  });
+  let vectors: number[][] = facts.map(() => []);
+  if (embeddingEp && embeddingModel) {
+    try {
+      const embedded = await embed({
+        endpoint: embeddingEp,
+        model: embeddingModel,
+        inputs: facts.map((f) => f.text),
+      });
+      vectors = embedded.vectors;
+    } catch {
+      vectors = facts.map(() => []);
+    }
+  }
   // Anchor each fact to the last assistant message in the batch, or fall
   // back to the last message overall. Purely for traceability in the UI.
   const anchor =
@@ -237,18 +257,26 @@ async function embedAndStore(args: {
     batchMessages[batchMessages.length - 1];
 
   const now = Date.now();
-  const rows: MemoryFact[] = facts.map((f, i) => ({
-    id: newId(),
-    personaId: persona.id,
-    conversationId: conversation.id,
-    messageId: anchor.id,
-    text: f.text,
-    category: f.category,
-    embedding: vectors[i],
-    embeddingModel,
-    createdAt: now + i,
-    updatedAt: now + i,
-  }));
-  await db.memoryFacts.bulkAdd(rows);
-  return rows.length;
+  const rows: MemoryFact[] = facts.map((f, i) =>
+    hydrateFact({
+      id: newId(),
+      personaId: persona.id,
+      conversationId: conversation.id,
+      messageId: anchor.id,
+      text: f.text,
+      category: f.category,
+      embedding: vectors[i] ?? [],
+      embeddingModel: embeddingModel ?? '',
+      createdAt: now + i,
+      updatedAt: now + i,
+      layer: layerForCategory(f.category),
+      sourceType: 'backfill',
+      sourceConversationId: conversation.id,
+      sourcePersonaId: persona.id,
+      normalizedContent: normalizeMemoryText(f.text),
+      status: 'active',
+    }),
+  );
+  const results = await insertNovelFacts(rows);
+  return results.filter((r) => r.added).length;
 }

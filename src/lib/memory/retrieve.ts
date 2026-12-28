@@ -2,65 +2,72 @@ import { db, getSettings } from '../../db';
 import type { Endpoint, MemoryFact } from '../../types';
 import { embed } from '../../api/embedding';
 import { keywordMemoryScore } from './keyword';
+import { bm25Scores } from './bm25';
+import { hydrateFact, isCurrentState, isRetrievable } from './model';
+import { loadVisibleFacts } from './store';
+import { filterFactsForPersona } from './scope';
+import { scoreMemory, mmrSelect, dynamicKeepCount, type RankedMemory } from './rank';
+import { queryNeedsMemory } from './need';
+import { findEntityByAlias } from './entities-local';
+import { formatPinnedFactsBlock as formatPinned } from './inject';
 
 export interface RetrievedFact {
   fact: MemoryFact;
   score: number;
-  /** Pinned facts always retrieved with score=1; flagged for transparency. */
   pinned: boolean;
+  reasons?: string[];
 }
 
 export interface RetrieveOptions {
-  /** Max non-pinned facts to return; pinned facts are always included on top. */
   topK?: number;
-  /** Minimum cosine similarity (0..1); below this is dropped.
-   *  Keyword fallback uses a lower effective floor (0.25) when embeddings
-   *  aren't available. */
   threshold?: number;
-  /**
-   * Cap how long the embedding HTTP call may block. On timeout / failure,
-   * keyword retrieval is used instead so the chat stream isn't stalled.
-   */
   embedTimeoutMs?: number;
+  conversationId?: string;
+  force?: boolean;
 }
 
-/**
- * Retrieve relevant facts for the given query, scoped to a persona.
- * Prefers embeddings; without them (or on embed failure) falls back to
- * keyword match so model-written facts still surface.
- */
 export async function retrieveFacts(
   personaId: string,
   query: string,
   opts: RetrieveOptions = {},
 ): Promise<RetrievedFact[]> {
   const settings = await getSettings();
+  if (!settings.memoryEnabled) return [];
+  if (!opts.force && !queryNeedsMemory(query) && query.trim().length > 0) {
+    const pinned = await getPinnedFacts(personaId);
+    return pinned.map((f) => ({ fact: f, score: 1, pinned: true }));
+  }
+
   const topK = opts.topK ?? settings.retrievalTopK;
-  const threshold = opts.threshold ?? settings.retrievalThreshold;
+  const share = !!settings.memoryShareUserFacts;
+  const all = filterFactsForPersona(
+    await loadVisibleFacts(personaId, share),
+    personaId,
+    { shareUserFacts: share, conversationId: opts.conversationId },
+  ).filter(isRetrievable);
 
-  const allFacts = await db.memoryFacts
-    .where({ personaId })
-    .filter((f) => !f.archived)
-    .toArray();
+  if (all.length === 0) return [];
 
-  if (allFacts.length === 0) return [];
-
-  const pinned = allFacts.filter((f) => f.pinned);
-  const candidates = allFacts.filter((f) => !f.pinned);
-
-  const scored: RetrievedFact[] = pinned.map((f) => ({
+  const pinned = all.filter((f) => f.pinned && isCurrentState(f));
+  const candidates = all.filter((f) => !f.pinned && isCurrentState(f));
+  const scoredPinned: RetrievedFact[] = pinned.map((f) => ({
     fact: f,
     score: 1,
     pinned: true,
+    reasons: ['pinned'],
   }));
+  if (candidates.length === 0) return scoredPinned;
 
-  if (candidates.length === 0) return scored;
+  const bm25 = bm25Scores(
+    query,
+    candidates.map((f) => ({ id: f.id, text: `${f.text} ${(f.aliases ?? []).join(' ')}` })),
+  );
 
+  let vectorById = new Map<string, number>();
   const ep = settings.embeddingEndpointId
     ? await db.endpoints.get(settings.embeddingEndpointId)
     : undefined;
   const model = settings.embeddingModel;
-
   if (ep && model) {
     try {
       const embedTimeoutMs = opts.embedTimeoutMs;
@@ -75,75 +82,66 @@ export async function retrieveFacts(
             ])
           : await embedPromise;
       if (!result) {
-        // Timed out — don't leave the embed hanging forever; ignore result.
         void embedPromise.catch(() => undefined);
         throw new Error('embed_timeout');
       }
       const queryVec = result.vectors[0];
       if (queryVec?.length) {
-        const withVec = candidates.filter(
-          (f) =>
+        for (const f of candidates) {
+          if (
             f.embeddingModel === model &&
             Array.isArray(f.embedding) &&
-            f.embedding.length > 0,
-        );
-        const withoutVec = candidates.filter(
-          (f) =>
-            !(
-              f.embeddingModel === model &&
-              Array.isArray(f.embedding) &&
-              f.embedding.length > 0
-            ),
-        );
-
-        const ranked = withVec
-          .map((f) => ({
-            fact: f,
-            score: dot(queryVec, f.embedding),
-            pinned: false,
-          }))
-          .filter((r) => r.score >= threshold)
-          .sort((a, b) => b.score - a.score);
-
-        // Facts written before embeddings existed → keyword fill.
-        const keywordFloor = Math.min(0.25, threshold);
-        const keywordRanked = rankByKeyword(query, withoutVec, keywordFloor);
-
-        const merged = [...ranked, ...keywordRanked]
-          .sort((a, b) => b.score - a.score)
-          .slice(0, topK);
-        return [...scored, ...merged];
+            f.embedding.length === queryVec.length
+          ) {
+            vectorById.set(f.id, dot(queryVec, f.embedding));
+          }
+        }
       }
     } catch {
-      // fall through to keyword
+      vectorById = new Map();
     }
   }
 
-  const keywordFloor =
-    opts.threshold !== undefined ? opts.threshold : 0.25;
-  const keywordRanked = rankByKeyword(query, candidates, keywordFloor).slice(
-    0,
-    topK,
-  );
-  return [...scored, ...keywordRanked];
-}
-
-function rankByKeyword(
-  query: string,
-  facts: MemoryFact[],
-  floor: number,
-): RetrievedFact[] {
-  return facts
-    .map((f) => ({
+  const entities = await db.memoryEntities.where({ personaId }).toArray();
+  const now = Date.now();
+  const ranked: RankedMemory[] = candidates.map((f) => {
+    const keyword = keywordMemoryScore(query, f.text);
+    const entityHit = (f.entities ?? []).some((name) => query.includes(name))
+      ? 1
+      : findEntityByAlias(entities, query)
+        ? 0.4
+        : 0;
+    return scoreMemory({
       fact: f,
-      score: keywordMemoryScore(query, f.text),
+      keyword,
+      bm25: bm25.get(f.id) ?? 0,
+      vector: vectorById.get(f.id) ?? 0,
+      entity: entityHit,
+      now,
+    });
+  });
+
+  ranked.sort((a, b) => b.score - a.score);
+  const keep = dynamicKeepCount(ranked, topK);
+  const floor =
+    opts.threshold !== undefined
+      ? Math.min(opts.threshold, 0.25)
+      : vectorById.size > 0
+        ? Math.min(settings.retrievalThreshold, 0.35)
+        : 0.18;
+  const filtered = ranked.filter((r) => r.score >= floor).slice(0, Math.max(keep, 0) * 2);
+  const diverse = mmrSelect(filtered, keep);
+  return [
+    ...scoredPinned,
+    ...diverse.map((r) => ({
+      fact: r.fact,
+      score: r.score,
       pinned: false,
-    }))
-    .filter((r) => r.score >= floor)
-    .sort((a, b) => b.score - a.score);
+      reasons: r.reasons,
+    })),
+  ];
 }
 
-/** Dot product; assumes both vectors are L2-normalized (so dot == cosine). */
 function dot(a: number[], b: number[]): number {
   if (a.length !== b.length) return -1;
   let s = 0;
@@ -151,9 +149,6 @@ function dot(a: number[], b: number[]): number {
   return s;
 }
 
-/**
- * Format retrieved facts into a string block to inject into the system prompt.
- */
 export function formatFactsBlock(facts: RetrievedFact[]): string {
   if (facts.length === 0) return '';
   const lines = facts.map((f) => {
@@ -163,30 +158,23 @@ export function formatFactsBlock(facts: RetrievedFact[]): string {
   return `# 你已经知道的事（关于她，关于你们）\n${lines.join('\n')}\n\n这些是你之前积累的记忆，不是现在新听到的。请自然地用，不要刻意复述。`;
 }
 
-/**
- * Fetch a persona's pinned facts (long-term memory) with DETERMINISTIC
- * ordering. Pinned facts change only when the user pins/unpins, so they are
- * stable enough to live in a cached system block — but the cache prefix is
- * matched byte-for-byte, so the ordering must be identical on every request.
- * We sort by createdAt then id; DB iteration order alone is not guaranteed.
- */
 export async function getPinnedFacts(personaId: string): Promise<MemoryFact[]> {
-  const pinned = await db.memoryFacts
-    .where({ personaId })
-    .filter((f) => !!f.pinned && !f.archived)
-    .toArray();
+  const settings = await getSettings();
+  if (!settings.memoryEnabled) return [];
+  const share = !!settings.memoryShareUserFacts;
+  const pinned = filterFactsForPersona(
+    await loadVisibleFacts(personaId, share),
+    personaId,
+    { shareUserFacts: share },
+  )
+    .map(hydrateFact)
+    .filter((f) => !!f.pinned && isRetrievable(f) && isCurrentState(f));
   pinned.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
   return pinned;
 }
 
-/**
- * Format pinned facts as the stable "long-term memory" system layer.
- * (The tutorial puts 长期记忆 inside BP1 — cached, not re-sent uncached.)
- */
 export function formatPinnedFactsBlock(facts: MemoryFact[]): string {
-  if (facts.length === 0) return '';
-  const lines = facts.map((f) => `- ${f.text}`);
-  return `# 长期记忆（关于她，关于你们，一直记得的事）\n${lines.join('\n')}\n\n这些是你长期积累、反复确认过的记忆。请自然地用，不要刻意复述。`;
+  return formatPinned(facts);
 }
 
 export async function checkEndpointSupportsEmbedding(
