@@ -46,9 +46,11 @@ function Meter({name, url, reading, at}: {name:string; url:string; reading?:numb
   </div>;
 }
 
-export default function BackgroundWorkshop({config, ready, foreground, onBusy}: {
+export default function BackgroundWorkshop({config, ready, foreground, onBusy, notificationRoom}: {
+  notificationRoom?: string;
   config: Omit<Launch,'task'>; ready:boolean; foreground:boolean; onBusy:(running:boolean)=>void;
 }) {
+  const [loaded,setLoaded] = useState(false);
   const [status,setStatus] = useState<Status>({});
   const [draft,setDraft] = useState('');
   const [busy,setBusy] = useState(false);
@@ -103,17 +105,30 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
   useEffect(() => {
     if (!native) return;
     let closed = false;
+    let target = config.grok ? notificationRoom : undefined;
+    let refreshing = false;
     const refresh = async () => {
+      if (refreshing || closed) return;
+      refreshing = true;
       try {
         const request = version.current;
-        const next = await service.workshopStatus();
-        if (!closed && request === version.current) { setStatus(next); onBusy(!!next.running); }
+        let next = await service.workshopStatus();
+        if (closed) return;
+        if (target && next.roomId !== target) {
+          if (!next.running && next.rooms?.some(r => r.id === target)) {
+            await service.workshopControl({op:'open',roomId:target});
+            next = await service.workshopStatus();
+          } else setError(next.running ? '另一个项目正在运行，结束后可切换项目' : '通知对应的项目已不在本机');
+        }
+        target = undefined;
+        if (!closed && request === version.current) { setLoaded(true); setStatus(next); onBusy(!!next.running); }
       } catch { if (!closed) setError('后台服务不可用，请更新 APK'); }
+      finally { refreshing = false; }
     };
     void refresh();
     const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
     return () => { closed = true; clearInterval(timer); };
-  }, [native,onBusy]);
+  }, [native,onBusy,notificationRoom,config.grok]);
   async function send(stop = false) {
     setBusy(true);
     setError('');
@@ -144,21 +159,22 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
     finally { version.current++; setBusy(false); }
   }
   return <section className="space-y-3 rounded-xl border border-slate-200 p-3 text-xs">
+    <details><summary className="cursor-pointer py-1">订阅额度 · Codex / {peer}</summary>
     <div className="grid grid-cols-2 gap-3">
       <Meter name="Codex" url="https://chatgpt.com/settings/usage" reading={status.quota?.primary} at={status.quota?.at}/>
       <Meter key={peer} name={peer} url={config.grok ? "https://grok.com/dashboard/usage" : "https://cursor.com/settings"} />
       {status.quota?.secondary != null && <Meter name="Codex 第二窗口" url="https://chatgpt.com/settings/usage" reading={status.quota.secondary} at={status.quota.at}/>}
     </div>
-    <p>点名称核对官方用量。手填值仅保存在本机，不随账号或周期自动重置。</p>
+    <p>点名称核对官方用量。手填值仅保存在本机，不随账号或周期自动重置。</p></details>
     {native && <>
       {other && status.running ? <p>另一组接力正在运行，请切回 Codex ↔ {status.grok ? 'Grok' : 'Cursor'}。</p> : <>
       {config.grok && <div className="flex min-w-0 items-center gap-2">
         <select aria-label="切换项目" className="min-w-0 flex-1 rounded-lg bg-white/70 p-2 text-sm" value={room ?? ''}
-          disabled={busy || status.running} onChange={e=>void control(e.target.value ? 'open' : 'new',e.target.value)}>
+          disabled={!loaded || busy || status.running} onChange={e=>void control(e.target.value ? 'open' : 'new',e.target.value)}>
           <option value="">新项目</option>
           {status.rooms?.map(r=><option key={r.id} value={r.id}>{r.repo} · {r.title}</option>)}
         </select>
-        <button className="btn-secondary" disabled={busy || status.running} onClick={()=>void control('new')}>新建</button>
+        <button className="btn-secondary" disabled={!loaded || busy || status.running} onClick={()=>void control('new')}>新建</button>
         {hasRoom && !status.running && <button disabled={busy} className="p-2 text-rose-700" onClick={()=>void control('delete')}>删除</button>}
       </div>}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -171,10 +187,10 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
       {hasRoom && !status.running && status.phase?.includes('中断') && <p role="alert" className="text-amber-800">
         已停止，保留 {status.staged?.length ?? 0} 个暂存文件。可直接继续，或点名并填写接手要求。
       </p>}
-      {config.grok && <p className="text-ink-500">看到后台接力通知后可离开工房或锁屏。允许通知可收到结果提醒。每次启动最多 4 次 Codex、12 次 Grok 请求，最长 3 小时。项目保存在本机，重启后手动继续。复核通过后才能提交。</p>}
+      {config.grok && <details className="text-ink-500"><summary>后台运行与调用上限</summary>看到后台接力通知后可离开工房或锁屏。允许通知可收到结果提醒。每次启动最多 4 次 Codex、12 次 Grok 请求，最长 3 小时。项目保存在本机，重启后手动继续。复核通过后才能提交。</details>}
       {!config.grok && <p>Cursor 后台接力最多 3 轮、3 小时。记录仅在当前进程保留。</p>}
       {wrongRepo && <p role="alert">请先连接项目仓库 {status.repo}，再继续。</p>}
-      {config.grok && !hasRoom && <p className="rounded-xl bg-white/60 p-3 text-sm leading-relaxed">写下目标，我俩会在这里分工、讨论和改代码。你可以旁观，也可以点名让其中一位接手。</p>}
+      {config.grok && !hasRoom && <p className="rounded-xl bg-white/60 p-3 text-sm leading-relaxed">写下目标，看到后台运行后就可以离开。需要你回复或复核完成时会通知你。</p>}
       {!other && !!status.lines?.length && <div ref={feed} role="log" aria-label="项目群聊"
         onScroll={e=>{const el=e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;}}
         className="max-h-[49dvh] min-h-28 space-y-3 overflow-y-auto py-2">
@@ -224,8 +240,8 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy}: 
         aria-label="项目消息" placeholder={status.running ? '补充要求，下次交接生效…' : hasRoom ? '继续讨论或调整分工…' : '给他们一个目标…'}
         value={draft} onChange={e=>setDraft(e.target.value)} />
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-primary" disabled={busy || foreground || !!wrongRepo || (!draft.trim() && !canResume)}
-          onClick={()=>void send()}>{status.running ? '发送' : hasRoom ? '继续项目' : config.grok ? '开始后台协作' : '启动后台接力'}</button>
+        <button type="button" className="btn-primary" disabled={!loaded || busy || foreground || !!wrongRepo || (!draft.trim() && !canResume)}
+          onClick={()=>void send()}>{status.running ? '发送' : hasRoom ? '继续项目' : config.grok ? '发送并后台运行' : '启动后台接力'}</button>
         {hasRoom && status.running && <button className="btn-secondary" disabled={busy || status.pausing} onClick={()=>void control('pause')}>{status.pausing ? '暂停中' : '暂停'}</button>}
         {status.running && <button type="button" className="btn-secondary" disabled={busy} onClick={()=>void send(true)}>{config.grok ? "停止" : "停止接力（云任务继续）"}</button>}
       </div>

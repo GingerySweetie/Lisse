@@ -24,6 +24,25 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 @CapacitorPlugin(name = "ChatGptAuth")
 class ChatGptAuthPlugin : Plugin() {
+    override fun load() {
+        super.load()
+        workshopTap(activity.intent)
+    }
+
+    override fun handleOnNewIntent(intent: Intent) {
+        super.handleOnNewIntent(intent)
+        workshopTap(intent)
+    }
+
+    private fun workshopTap(intent: Intent?) {
+        val room = intent?.getStringExtra("workshopRoom") ?: return
+        intent.removeExtra("workshopRoom")
+        if (runCatching { java.util.UUID.fromString(room).toString() }.getOrNull() != room) return
+        val data = JSObject()
+        data.put("room",room)
+        notifyListeners("workshopTap",data,true)
+    }
+
     private val io = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { ChatGptCredentialStore(context) }

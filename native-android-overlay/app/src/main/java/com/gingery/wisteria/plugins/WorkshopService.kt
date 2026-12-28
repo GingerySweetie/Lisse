@@ -70,7 +70,7 @@ class WorkshopService : Service() {
                 state = JSONObject().put("lines",JSONArray()).put("grok",grok).put("repo",input.getString("repo"))
                 if (grok) {
                     state.put("roomId",java.util.UUID.randomUUID().toString()).put("goal",text)
-                        .put("notes",JSONArray()).put("next","Codex")
+                        .put("notes",JSONArray()).put("next","Grok")
                     append("我",text)
                     target(text)?.let { state.put("direct",it) }
                 }
@@ -144,6 +144,8 @@ class WorkshopService : Service() {
             .setContentText(result)
             .setAutoCancel(true)
         packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+            launch.putExtra("workshopRoom",state.optString("roomId"))
+            launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             builder.setContentIntent(PendingIntent.getActivity(this,ID + 1,launch,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }
@@ -163,12 +165,18 @@ class WorkshopService : Service() {
         val cancel = PendingIntent.getService(this, ID, Intent(this,WorkshopService::class.java).setAction("stop"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val grok = snapshot().optBoolean("grok")
-        val notification = NotificationCompat.Builder(this,CHANNEL)
+        val notice = NotificationCompat.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(if (grok) "炼金工房 · Codex × Grok" else "炼金工房 · Codex × Cursor")
             .setContentText(if (grok) "正在后台接力，代码仅暂存" else "正在后台接力，停止不会取消已派发的云任务")
-            .setSilent(true).setOngoing(true).addAction(0,"停止接力",cancel).build()
-        startForeground(ID,notification)
+            .setSilent(true).setOngoing(true).addAction(0,"停止接力",cancel)
+        if (grok) packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+            launch.putExtra("workshopRoom",snapshot().optString("roomId"))
+            launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            notice.setContentIntent(PendingIntent.getActivity(this,ID,launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+        }
+        startForeground(ID,notice.build())
         synchronized(Companion) {
             val args = pending
             pending = null
@@ -239,8 +247,38 @@ class WorkshopService : Service() {
             if (cancelled.get()) throw InterruptedException()
             if (SystemClock.elapsedRealtime() >= deadline) throw RelayError("已到 3 小时上限")
         }
+        private fun waitForNetwork() {
+            if (!args.optBoolean("grok")) return
+            val network = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+            val previous = synchronized(Companion) { state.optString("phase") }
+            var waiting = false
+            while (true) {
+                guard()
+                val offline = runCatching { network.activeNetwork == null }.getOrDefault(false)
+                if (!offline) break
+                if (!waiting) update("phase","等待网络，恢复后自动继续")
+                waiting = true
+                Thread.sleep(2000)
+            }
+            if (waiting) update("phase",previous)
+        }
+
         fun request(cursor: Boolean, path: String, body: JSONObject? = null, grok: Boolean = false): String {
-            guard()
+            var retries = 0
+            while (true) {
+                guard()
+                waitForNetwork()
+                try {
+                    return exchange(cursor,path,body,grok)
+                } catch (e: java.io.IOException) {
+                    if (++retries > 3) throw RelayError("GitHub 读取失败（${e.javaClass.simpleName}），请稍后继续")
+                    update("phase","GitHub 读取中断，自动重试 $retries/3")
+                    Thread.sleep(1500L shl retries)
+                }
+            }
+        }
+
+        private fun exchange(cursor: Boolean, path: String, body: JSONObject?, grok: Boolean): String {
             val host = if (grok) "https://api.x.ai/v1" else if (cursor) "https://api.cursor.com/v1" else "https://api.github.com/repos/" + repo
             val provider = if (grok) "Grok" else if (cursor) "Cursor" else "GitHub"
             var stage = "连接"
@@ -278,11 +316,13 @@ class WorkshopService : Service() {
                     out.toString()
                 }
             } catch (e: java.io.IOException) {
+                if (body == null && !cursor && args.optBoolean("grok") && e !is javax.net.ssl.SSLException) throw e
                 throw RelayError("$provider $stage 中断（${e.javaClass.simpleName}），未自动重发")
             } finally { conn.disconnect() }
         }
         fun ask(instructions: String, data: JSONObject): String {
             guard()
+            waitForNetwork()
             val token = planAccessToken(store,oauth)
             val text = StringBuilder()
             var done = false

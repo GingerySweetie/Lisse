@@ -1,11 +1,12 @@
 import { lazy, useEffect, useState, type ReactNode } from 'react';
 import {
-  BrowserRouter,
+  BrowserRouter, useNavigate, useLocation,
   Navigate,
   Route,
   Routes,
   useParams,
 } from 'react-router-dom';
+import ChatGptAuth, { isChatGptAuthAvailable } from './lib/native/chatgpt-auth';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
 import UpdateBanner from './components/UpdateBanner';
@@ -46,6 +47,23 @@ const CirclePage = lazy(() => import('./pages/Circle'));
 const TravelPage = lazy(() => import('./pages/Travel'));
 const ClawdPage = lazy(() => import('./pages/Clawd'));
 
+function WorkshopReceiver() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!isChatGptAuthAvailable()) return;
+    const handle = ChatGptAuth.addListener('workshopTap', ({room}) => {
+      navigate('/workshop', {state:{workshopRoom:room}});
+    });
+    return () => { void handle.then(h => h.remove()).catch(() => {}); };
+  }, [navigate]);
+  return null;
+}
+
+function WorkshopRoute() {
+  const location = useLocation();
+  return <WorkshopPage key={location.key} notificationRoom={location.state?.workshopRoom} />;
+}
+
 export default function App() {
   // Capture window-level errors + unhandled promise rejections so async
   // failures (Dexie writes, fetch, etc) become visible instead of leaving
@@ -79,6 +97,7 @@ export default function App() {
 
   return (
     <BrowserRouter>
+      <WorkshopReceiver />
       <ShareReceiver />
       <BillReceiver />
       <Routes>
@@ -103,7 +122,7 @@ export default function App() {
           <Route path="/search" element={<SearchPage />} />
           <Route path="/circle" element={<CirclePage />} />
           <Route path="/travel" element={<TravelPage />} />
-          <Route path="/workshop" element={<WorkshopPage />} />
+          <Route path="/workshop" element={<WorkshopRoute />} />
           <Route
             path="/chat"
             element={
