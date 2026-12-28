@@ -4,6 +4,7 @@ import ChatGptAuth from '../lib/native/chatgpt-auth';
 import { batchCommit, createBranch } from '../lib/workshop/github';
 
 type Status = {
+  requestStart?:number; processing?:string;
   approvalId?:string; roomId?:string; phase?:string; waiting?:boolean; pausing?:boolean; approved?:boolean;
   rooms?:{id:string; repo:string; title:string}[];
   tasks?:{owner:string; title:string; status:'todo'|'doing'|'done'}[];
