@@ -40,10 +40,10 @@ internal class GrokRelay(
     }
 
     private fun grok(data: JSONObject): JSONObject {
-        val rules = rulesFor("Grok") + "\n调用一次 workshop_reply 交回动作，不用的数组传 []。只做一个小步骤，每次最多改一个文件，优先精确替换几行。"
+        val rules = rulesFor("Grok") + "\n调用一次 workshop_reply 交回动作，不用的数组传 []。只做一个小步骤，每次最多改一个文件，优先精确替换几行。files 只含近期文件，缺失时用 read 请求。若 edit 后还有工作，设 continueWork=true 自己继续，最后一次设 false 交给同伴复核。"
         val messages = JSONArray().put(JSONObject().put("role","system").put("content",rules))
             .put(JSONObject().put("role","user").put("content",data.toString()))
-        val response = post(JSONObject().put("model",model).put("messages",messages).put("stream",false)
+        val response = post(JSONObject().put("model",model).put("messages",messages).put("stream",true).put("stream_options",JSONObject().put("include_usage",true))
             .put("tools",JSONArray().put(RelayReplies.grokTool())).put("tool_choice","required")
             .put("parallel_tool_calls",false))
         val raw = RelayReplies.grokEnvelope(response) { amount ->
@@ -92,6 +92,7 @@ internal class GrokRelay(
                 sources[path] = row.getString("content")
             }
         }
+        val focus = sources.keys.toList().takeLast(4).toMutableList()
         var codex = 0
         var grokCalls = 0
         var repairing = false
@@ -121,7 +122,9 @@ internal class GrokRelay(
             val data = JSONObject().put("goal",room.getString("goal")).put("userNotes",notes)
                 .put("messages",recent).put("tasks",tasks).put("paths",paths).put("feedback",feedback)
                 .put("lastEditor",editor).put("changes",room.optJSONArray("changes") ?: JSONArray())
-                .put("files",JSONObject().apply { sources.forEach { (path, text) -> put(path,text) } })
+                .put("files",JSONObject().apply { sources.forEach { (path, text) ->
+                    if (who != "Grok" || path in focus) put(path,text)
+                } })
             val reply = if (who == "Codex") {
                 codex++
                 RelayReplies.action(ask(rulesFor(who),data),who)
@@ -172,8 +175,9 @@ internal class GrokRelay(
                     val loaded = mutableListOf<String>()
                     for (i in 0 until minOf(4,more.length())) {
                         val path = more.getString(i)
-                        if (path in index && path !in sources) { read(path); loaded.add(path) }
+                        if (path in index || path in sources) { read(path); loaded.add(path) }
                     }
+                    if (loaded.isNotEmpty()) { focus.clear(); focus.addAll(loaded) }
                     feedback = if (loaded.isEmpty()) "未新增文件，请核对路径或改用现有文件" else "已加载 " + loaded.joinToString()
                     delta.put("next",who).put("phase",feedback)
                 }
@@ -200,10 +204,16 @@ internal class GrokRelay(
                             require(next.values.sumOf { it.length } <= 300000)
                         }
                         require(next != sources)
+                        focus.clear()
+                        focus.addAll(next.keys.filter { next[it] != sources[it] }.takeLast(4))
                         sources.putAll(next)
                         editor = who
                         delta.put("editor",who)
                         feedback = "已暂存实际修改，请另一方检查全部 changes。"
+                        if (who == "Grok" && reply.optBoolean("continueWork")) {
+                            feedback = "已暂存，请继续，完成后交给 Codex 复核。"
+                            delta.put("next",who).put("phase",feedback)
+                        }
                     } catch (_: IllegalArgumentException) {
                         feedback = "整组修改未应用。请先读文件，before 须逐字唯一，不能改隐藏文件或密钥。"
                         delta.put("next",who).put("phase",feedback)

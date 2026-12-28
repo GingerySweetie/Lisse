@@ -34,6 +34,7 @@ class GrokRelayTest {
             } },
             post=postMock@{ body ->
                 val input = JSONObject(body.getJSONArray("messages").getJSONObject(1).getString("content"))
+                assertTrue(body.getBoolean("stream"))
                 assertEquals("required",body.getString("tool_choice"))
                 assertFalse(body.getBoolean("parallel_tool_calls"))
                 val fn = body.getJSONArray("tools").getJSONObject(0).getJSONObject("function")
@@ -96,6 +97,33 @@ class GrokRelayTest {
         runRoom(*Array(8) { discuss })
         assertEquals(8,speakers.size)
         assertTrue(room.getString("phase").contains("上限"))
+    }
+
+    @Test fun splitArgumentsAndUsage() {
+        val data = """
+            : ping
+
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"workshop_reply","arguments":"{"}}]}}]}
+
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}
+
+            data: {"choices":[],"usage":{"total_tokens":42}}
+
+            data: [DONE]
+        """.trimIndent()
+        val envelope = RelayReplies.stream(data.reader().buffered()) {}
+        var tokens = 0L
+        assertEquals("{}",RelayReplies.grokEnvelope(envelope) { tokens = it })
+        assertEquals(42L,tokens)
+        failsWith("提前断开") { RelayReplies.stream(data.substringBefore("[DONE]").trimEnd().removeSuffix("data:").reader().buffered()) {} }
+        failsWith("格式异常") { RelayReplies.stream(data.replace("\"index\":0","\"index\":1").reader().buffered()) {} }
+    }
+
+    @Test fun grokCanKeepEditingBeforeIndependentReview() {
+        room.put("next","Grok")
+        runRoom(edit.replace("\"action\"","\"continueWork\":true,\"action\""),edit.replace("new.ts","second.ts"),approve)
+        assertEquals(listOf("Grok","Grok","Codex"),speakers)
+        assertTrue(room.getBoolean("approved"))
     }
 
     private fun failsWith(part:String, call:()->Unit) {
