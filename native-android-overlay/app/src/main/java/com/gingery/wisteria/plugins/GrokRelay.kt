@@ -40,7 +40,7 @@ internal class GrokRelay(
     }
 
     private fun grok(data: JSONObject): JSONObject {
-        val rules = rulesFor("Grok") + "\n调用一次 workshop_reply 交回动作，不用的数组传 []。只做一个小步骤，每次最多改一个文件，优先精确替换几行。files 只含近期文件，缺失时用 read 请求。若 edit 后还有工作，设 continueWork=true 自己继续，最后一次设 false 交给同伴复核。"
+        val rules = rulesFor("Grok") + "\n调用一次 workshop_reply 交回动作，不用的数组传 []。只做一个小步骤，每次最多改一个文件，优先精确替换几行。files 内的源码可直接使用，不要重复读取。仅在缺失时用 read。若 edit 后还有工作，设 continueWork=true 自己继续，最后一次设 false 交给同伴复核。"
         val messages = JSONArray().put(JSONObject().put("role","system").put("content",rules))
             .put(JSONObject().put("role","user").put("content",data.toString()))
         val response = post(JSONObject().put("model",model).put("messages",messages).put("stream",true).put("stream_options",JSONObject().put("include_usage",true))
@@ -92,7 +92,24 @@ internal class GrokRelay(
                 sources[path] = row.getString("content")
             }
         }
-        val focus = sources.keys.toList().takeLast(4).toMutableList()
+        // Retain earlier batches. Once a re-read is detected, expose all opened sources
+        // within the existing 300k room limit until a successful edit.
+        var expanded = saved.optBoolean("expandedContext")
+        val focus = linkedSetOf<String>()
+        val recentPaths = saved.optJSONArray("recentPaths") ?: JSONArray()
+        for (i in 0 until recentPaths.length()) {
+            val path = recentPaths.optString(i)
+            if (path in sources) focus.add(path)
+        }
+        if (focus.isEmpty() && sources.isNotEmpty()) expanded = true
+        var lastSpeaker = ""
+        fun remember(paths: Collection<String>) {
+            if (paths.isEmpty()) return
+            focus.removeAll(paths.toSet())
+            focus.addAll(paths)
+            while (focus.size > 8) focus.remove(focus.first())
+        }
+        var rescued = false
         var codex = 0
         var grokCalls = 0
         var idle = 0
@@ -110,12 +127,23 @@ internal class GrokRelay(
             val room = snapshot()
             val notes = room.getJSONArray("notes")
             val seen = notes.length()
-            val who = room.optString("direct").ifBlank { room.optString("next","Codex") }
+            if (seen != lastNotes) { idle = 0; lastNotes = seen; rescued = false }
+            val handoff = idle >= 8 && !rescued
+            val scheduled = room.optString("next","Codex")
+            val who = room.optString("direct").ifBlank {
+                if (!handoff) scheduled else if (lastSpeaker == "Grok") "Codex" else "Grok"
+            }
             val peer = if (who == "Grok") "Codex" else "Grok"
             val meta = JSONObject().put("baseSha",sha).put("phase",if (repairing && who == "Grok") "Grok 正在修正回复格式" else who + " 正在处理")
-            if (seen != lastNotes) { idle = 0; lastNotes = seen }
-            if (idle >= 8) {
-                val reason = "未完成 · 连续 8 轮没有新文件或新修改"
+            if (handoff) {
+                rescued = true
+                expanded = true
+                repairing = false
+                feedback = "接手排障。已提供全部已读源码及暂存内容。定位重复步骤，直接做最小有效修改或完成核对，不要重新调查。"
+                meta.put("next",who).put("notice","进度停滞，已让 $who 带全部已读源码接手。")
+            }
+            if (idle >= 12) {
+                val reason = "未完成 · 换人接手后仍无新文件或修改"
                 if (checkpoint(meta.put("phase",reason).put("notice",reason + "，已暂停以免继续消耗额度。").put("stalled",true),seen,true)) return
                 continue
             }
@@ -133,7 +161,7 @@ internal class GrokRelay(
                 .put("messages",recent).put("tasks",tasks).put("paths",paths).put("feedback",feedback)
                 .put("lastEditor",editor).put("changes",room.optJSONArray("changes") ?: JSONArray())
                 .put("files",JSONObject().apply { sources.forEach { (path, text) ->
-                    if (who != "Grok" || path in focus) put(path,text)
+                    if (who != "Grok" || expanded || path in focus || sources.size <= 8) put(path,text)
                 } })
             val reply = if (who == "Codex") {
                 codex++
@@ -179,6 +207,7 @@ internal class GrokRelay(
                 if (list.length() > 0) tasks = list
             }
             var terminal = false
+            lastSpeaker = who
             var progress = false
             when (action) {
                 "read" -> {
@@ -189,8 +218,10 @@ internal class GrokRelay(
                         if (path in index || path in sources) { read(path); loaded.add(path) }
                     }
                     for (path in loaded) if (visited.add(path to sources.getValue(path).hashCode())) progress = true
-                    if (loaded.isNotEmpty()) { focus.clear(); focus.addAll(loaded) }
+                    remember(loaded)
+                    if (!progress && loaded.isNotEmpty()) expanded = true
                     feedback = if (loaded.isEmpty()) "未新增文件，请核对路径或改用现有文件" else "已加载 " + loaded.joinToString()
+                    if (expanded && !progress && loaded.isNotEmpty()) feedback += "。已展开全部已读文件，请直接用 files 施工，不要来回读取。"
                     delta.put("next",who).put("phase",feedback)
                 }
                 "edit" -> {
@@ -216,10 +247,10 @@ internal class GrokRelay(
                             require(next.values.sumOf { it.length } <= 300000)
                         }
                         require(next != sources)
-                        focus.clear()
-                        focus.addAll(next.keys.filter { next[it] != sources[it] }.takeLast(4))
+                        remember(next.keys.filter { next[it] != sources[it] })
                         for (path in next.keys) if (next[path] != sources[path] && visited.add(path to next.getValue(path).hashCode())) progress = true
                         sources.putAll(next)
+                        if (progress) expanded = false
                         editor = who
                         delta.put("editor",who)
                         feedback = "已暂存实际修改，请另一方检查全部 changes。"
@@ -268,6 +299,8 @@ internal class GrokRelay(
                 staged.put(JSONObject().put("path",path).put("content",text))
             delta.put("tasks",tasks).put("feedback",feedback).put("changes",changes).put("staged",staged)
                 .put("opened",JSONArray(originals.keys.toList()))
+            delta.put("recentPaths",JSONArray(focus.toList())).put("expandedContext",expanded)
+            if (progress) rescued = false
             idle = if (progress) 0 else idle + 1
             if (checkpoint(delta,seen,terminal)) return
         }

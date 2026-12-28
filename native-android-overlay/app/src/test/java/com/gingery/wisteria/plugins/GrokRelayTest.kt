@@ -9,6 +9,7 @@ class GrokRelayTest {
     private val sha = "a".repeat(40)
     private val room = JSONObject().put("goal","test").put("lines",JSONArray()).put("notes",JSONArray())
     private val speakers = mutableListOf<String>()
+    private val contexts = mutableListOf<JSONObject>()
     private var headReads = 0
     private val edit = """{"action":"edit","message":"edit","edits":[{"path":"new.ts","before":"","after":"export {}"}]}"""
     private val reviewDone = """{"action":"approve","message":"verified","tasks":[{"title":"fix","owner":"Codex","status":"done"}]}"""
@@ -18,6 +19,7 @@ class GrokRelayTest {
     private fun runRoom(vararg replies: String, pauseAfter: Int = -1) {
         val responses = replies.iterator()
         fun next(who:String, input:JSONObject):String {
+            contexts.add(input)
             speakers.add(who)
             if (speakers.size > 1) assertTrue(input.getJSONArray("messages").length() > 0)
             return responses.next()
@@ -110,9 +112,31 @@ class GrokRelayTest {
         assertEquals(26,room.getJSONArray("staged").length())
     }
 
+    @Test fun restoredRoomKeepsBothBatchesAndStagedFilesVisible() {
+        val staged = JSONArray()
+        for (i in 1..11) staged.put(JSONObject().put("path","f$i.ts").put("content","v$i"))
+        room.put("staged",staged).put("next","Grok")
+        fun read(start:Int) = JSONObject().put("action","read").put("message","read")
+            .put("read",JSONArray((start until start+4).map { "f$it.ts" })).toString()
+        runRoom(read(1),read(5),pauseAfter=2)
+        runRoom(edit,pauseAfter=3)
+        for (input in contexts) assertEquals(11,input.getJSONObject("files").length())
+        assertEquals(12,room.getJSONArray("staged").length())
+    }
+
+    @Test fun repeatedReadsAutomaticallyHandOffAndFinish() {
+        room.put("next","Grok").put("staged",JSONArray().put(JSONObject().put("path","a.ts").put("content","ok")))
+        val read = """{"action":"read","message":"again","read":["a.ts"]}"""
+        runRoom(*Array(8) { read },edit,approve)
+        assertEquals("Codex",speakers[8])
+        assertEquals("Grok",speakers[9])
+        assertTrue(room.getBoolean("approved"))
+        assertEquals(2,room.getJSONArray("staged").length())
+    }
+
     @Test fun stalledDiscussionStops() {
-        runRoom(*Array(8) { discuss })
-        assertEquals(8,speakers.size)
+        runRoom(*Array(12) { discuss })
+        assertEquals(12,speakers.size)
         assertTrue(room.getBoolean("stalled"))
         assertFalse(room.optBoolean("approved"))
     }
