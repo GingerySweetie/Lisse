@@ -1,9 +1,45 @@
 export interface PersonaSkill {
+  /** Stable editor identity so async file reads can patch the same row. */
+  id?: string;
   name: string;
   markdown: string;
   keywords: string;
   priority: number;
   enabled: boolean;
+}
+
+function newSkillId() {
+  return `sk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function withSkillIds(
+  skills: readonly PersonaSkill[] | undefined,
+): PersonaSkill[] {
+  return (Array.isArray(skills) ? skills : []).map((skill) =>
+    skill.id ? skill : { ...skill, id: newSkillId() },
+  );
+}
+
+export function applyImportedSkillMarkdown(
+  items: readonly PersonaSkill[],
+  targetId: string,
+  markdown: string,
+  fileName: string,
+): PersonaSkill[] | null {
+  const index = items.findIndex((item) => item.id === targetId);
+  if (index < 0) return null;
+  const current = items[index];
+  const importedName = fileName.replace(/\.(md|markdown)$/i, '').slice(0, 48);
+  return items.map((item, i) =>
+    i === index
+      ? {
+          ...current,
+          markdown,
+          enabled: false,
+          name: current.name.trim() ? current.name : importedName,
+        }
+      : item,
+  );
 }
 
 export function selectSkills(
@@ -17,15 +53,15 @@ export function selectSkills(
   const now = normalize(current);
   const recent = previous.slice(-2).map(normalize);
   const matches = (Array.isArray(skills) ? skills : []).flatMap((s: PersonaSkill) => {
-    if (!s?.enabled || !s.name?.trim() || !s.markdown?.trim()) return [];
+    if (!s?.enabled || !String(s.name ?? '').trim() || !String(s.markdown ?? '').trim()) return [];
     if (command) return manual === normalize(s.name) ? [{ s, reason: '手动' }] : [];
-    const keys = s.keywords.split(/[,，、\n]/).map(normalize).filter(Boolean);
+    const keys = String(s.keywords ?? '').split(/[,，、\n]/).map(normalize).filter(Boolean);
     if (keys.some(k => now.includes(k))) return [{ s, reason: '当前消息' }];
     if (now && recent.some(t => keys.some(k => t.includes(k)))) {
       return [{ s, reason: '近期消息' }];
     }
     return [];
-  }).sort((a,b) => b.s.priority - a.s.priority);
+  }).sort((a,b) => (Number(b.s.priority) || 0) - (Number(a.s.priority) || 0));
 
   const used: string[] = [];
   let block = '';

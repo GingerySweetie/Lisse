@@ -5,6 +5,8 @@ import { ChevronLeft, Pencil, Plus, Trash2 } from 'lucide-react';
 import { db } from '../db';
 import type { Persona } from '../types';
 import { newId } from '../lib/id';
+import { withSkillIds } from '../lib/skills';
+import SkillEditor from '../components/SkillEditor';
 
 const COLORS = [
   '#B8A3CC',
@@ -15,8 +17,6 @@ const COLORS = [
   '#D4A574',
   '#7AB8D8',
 ];
-
-import SkillEditor from '../components/SkillEditor';
 
 export default function PersonasPage() {
   const personas = useLiveQuery(
@@ -175,7 +175,7 @@ function PersonaEditor({
   const [name, setName] = useState(persona?.name ?? '');
   const [avatar, setAvatar] = useState(persona?.avatar ?? '✨');
   const [color, setColor] = useState(persona?.color ?? COLORS[0]);
-  const [skills, setSkills] = useState(persona?.skills ?? []);
+  const [skills, setSkills] = useState(() => withSkillIds(persona?.skills));
   const [systemPrompt, setSystemPrompt] = useState(persona?.systemPrompt ?? '');
   const [notes, setNotes] = useState(persona?.notes ?? '');
   const [styleChoice, setStyleChoice] = useState(() => initialStyleChoice(persona));
@@ -191,13 +191,21 @@ function PersonaEditor({
       return;
     }
     const now = Date.now();
-    const names = skills.map(s => s.name.trim().normalize('NFKC').toLowerCase());
-    if (skills.some(s => !s.name.trim() || !s.markdown.trim()) || new Set(names).size !== names.length) {
+    const cleanedSkills = skills.map((s) => ({
+      ...s,
+      name: s.name.trim(),
+      keywords: s.keywords,
+      markdown: s.markdown,
+      priority: Math.min(10, Math.max(0, Number(s.priority) || 0)),
+      enabled: !!s.enabled,
+    }));
+    const names = cleanedSkills.map(s => s.name.normalize('NFKC').toLowerCase());
+    if (cleanedSkills.some(s => !s.name || !s.markdown.trim()) || new Set(names).size !== names.length) {
       alert('请填写每项 Skill 的名称和正文，名称不能重复');
       return;
     }
     await db.personas.put({
-      skills,
+      skills: cleanedSkills,
       id: persona?.id ?? newId(),
       name: name.trim(),
       avatar: avatar.trim().slice(0, 2) || '✨',
