@@ -11,10 +11,11 @@ import { extractAndStoreFacts } from '../src/lib/memory/extract.ts';
 import { buildMemoryTurnContext } from '../src/lib/memory/pipeline.ts';
 import { enqueueMemoryJob, pumpMemoryQueue, maintainOnce } from '../src/lib/memory/queue.ts';
 import { memoryTools } from '../src/lib/tools/memory.ts';
-import { forgetFact } from '../src/lib/memory/ops.ts';
-import { applyTombstonesToFacts } from '../src/lib/memory/ops.ts';
+import { forgetFact, applyTombstonesToFacts, refreshProfile } from '../src/lib/memory/ops.ts';
 import { insertNovelFacts } from '../src/lib/memory/store.ts';
 import { newId } from '../src/lib/id.ts';
+import { sendMessage, streamAssistant } from '../src/lib/chat.ts';
+import { buildChatGptResponsesBody } from '../src/lib/chatgpt-subscription/request.ts';
 
 const PERSONA_A = {
   id: 'persona_a',
@@ -296,4 +297,239 @@ test('runtime: local extract still stores without embeddings', async () => {
   const facts = await db.memoryFacts.toArray();
   assert.ok(facts.some((f) => f.text.includes('桂花糕')));
   assert.ok(facts.every((f) => !f.embedding?.length));
+});
+
+test('runtime: conversation-scoped preference does not leak through profile injection', async () => {
+  await resetDb();
+  await db.conversations.bulkPut([
+    { id: 'conv_a', title: 'A', currentLeafId: null, personaId: 'persona_a', createdAt: 1, updatedAt: 1 },
+    { id: 'conv_b', title: 'B', currentLeafId: null, personaId: 'persona_a', createdAt: 1, updatedAt: 1 },
+  ]);
+  await db.memoryFacts.add({
+    id: 'peach1',
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    text: '用户喜欢虚构桃子',
+    category: 'preference',
+    embedding: [],
+    embeddingModel: '',
+    sharingScope: 'conversation',
+    userConfirmed: true,
+    layer: 'semantic',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  await db.memoryFacts.add({
+    id: 'cake1',
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    text: '用户喜欢桂花糕',
+    category: 'preference',
+    embedding: [],
+    embeddingModel: '',
+    sharingScope: 'persona',
+    userConfirmed: true,
+    pinned: true,
+    layer: 'semantic',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  await refreshProfile('persona_a');
+  const ctxB = await buildMemoryTurnContext({
+    persona: PERSONA_A,
+    conversationId: 'conv_b',
+    query: '我喜欢吃什么？',
+    recentTurns: ['我喜欢吃什么？'],
+  });
+  assert.equal(ctxB.dynamicBlock.includes('虚构桃子'), false);
+  assert.equal(ctxB.pinnedBlock.includes('虚构桃子'), false);
+  assert.equal(ctxB.pinnedBlock.includes('桂花糕'), true);
+
+  const endpoint = {
+    id: 'ep1',
+    name: 'fake',
+    baseUrl: 'https://example.test/v1',
+    apiKey: 'fake-key',
+    format: 'openai',
+    chatModels: ['fake-model'],
+    embeddingModels: [],
+    authStyle: 'bearer',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  await db.endpoints.put(endpoint);
+  const captured = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    captured.push(JSON.parse(String(init?.body ?? '{}')));
+    const sse = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  try {
+    const convB = await db.conversations.get('conv_b');
+    await sendMessage({
+      conversation: convB,
+      endpoint,
+      model: 'fake-model',
+      userText: '我喜欢吃什么？',
+      persona: PERSONA_A,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(captured.length > 0, true);
+  const apiBody = JSON.stringify(captured[0]);
+  assert.equal(apiBody.includes('虚构桃子'), false);
+  assert.equal(apiBody.includes('桂花糕'), true);
+
+  const now = Date.now();
+  await db.messages.bulkPut([
+    {
+      id: 'u_sub',
+      conversationId: 'conv_b',
+      parentId: null,
+      role: 'user',
+      content: '我喜欢吃什么？',
+      status: 'done',
+      createdAt: now,
+    },
+    {
+      id: 'a_sub',
+      conversationId: 'conv_b',
+      parentId: 'u_sub',
+      role: 'assistant',
+      content: '',
+      status: 'streaming',
+      createdAt: now + 1,
+    },
+  ]);
+  let subTurns = [];
+  await streamAssistant({
+    assistantMessageId: 'a_sub',
+    userMessageId: 'u_sub',
+    endpoint,
+    model: 'gpt-test',
+    viaSubscription: true,
+    persona: PERSONA_A,
+    branch: [
+      {
+        id: 'u_sub',
+        conversationId: 'conv_b',
+        parentId: null,
+        role: 'user',
+        content: '我喜欢吃什么？',
+        status: 'done',
+        createdAt: now,
+      },
+    ],
+    captureTurns: (turns) => {
+      subTurns = turns;
+    },
+  });
+  const subBody = buildChatGptResponsesBody('gpt-test', subTurns);
+  const subJson = JSON.stringify(subBody);
+  assert.equal(subJson.includes('虚构桃子'), false);
+  assert.equal(subJson.includes('桂花糕'), true);
+  assert.ok(Array.isArray(subBody.input));
+});
+
+test('runtime: tools cannot write another conversation private row', async () => {
+  await resetDb();
+  await db.memoryFacts.add({
+    id: 'priv1',
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    text: '会话A私事',
+    category: 'user_fact',
+    embedding: [],
+    embeddingModel: '',
+    sharingScope: 'conversation',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const tools = await memoryTools({ persona: PERSONA_A, conversationId: 'conv_b' });
+  const update = tools.find((t) => t.def.name === 'update_memory');
+  const forget = tools.find((t) => t.def.name === 'forget_memory');
+  const correct = tools.find((t) => t.def.name === 'correct_memory');
+  const archive = tools.find((t) => t.def.name === 'archive_memory');
+  const link = tools.find((t) => t.def.name === 'link_memory');
+  const ctx = { persona: PERSONA_A, conversationId: 'conv_b' };
+  const missing = { persona: PERSONA_A };
+  assert.equal((await update.handler({ id: 'priv1', text: '缺会话' }, missing)).updated, false);
+  assert.equal((await update.handler({ id: 'priv1', text: '被改' }, ctx)).updated, false);
+  assert.equal((await forget.handler({ id: 'priv1' }, ctx)).forgotten, false);
+  assert.equal((await correct.handler({ id: 'priv1', text: '被纠正' }, ctx)).corrected, false);
+  assert.equal((await archive.handler({ id: 'priv1' }, ctx)).archived, false);
+  assert.equal((await link.handler({ fromId: 'priv1', toId: 'priv1' }, ctx)).linked, false);
+  const row = await db.memoryFacts.get('priv1');
+  assert.equal(row.text, '会话A私事');
+  assert.equal(!!row.archived, false);
+});
+
+test('runtime: previously acquired tools cannot write after memory is disabled', async () => {
+  await resetDb();
+  const tools = await memoryTools({ persona: PERSONA_A, conversationId: 'conv_a' });
+  const remember = tools.find((t) => t.def.name === 'remember');
+  const update = tools.find((t) => t.def.name === 'update_memory');
+  const first = await remember.handler(
+    { text: '用户喜欢桂花糕。' },
+    { persona: PERSONA_A, conversationId: 'conv_a' },
+  );
+  assert.equal(first.added, true);
+  await saveSettings({ memoryEnabled: false });
+  const result = await remember.handler(
+    { text: '用户喜欢虚构梨子。' },
+    { persona: PERSONA_A, conversationId: 'conv_a' },
+  );
+  assert.equal(result.added, false);
+  const updated = await update.handler(
+    { id: first.id, text: '用户喜欢虚构梨子。' },
+    { persona: PERSONA_A, conversationId: 'conv_a' },
+  );
+  assert.equal(updated.updated, false);
+  const row = await db.memoryFacts.get(first.id);
+  assert.equal(row.text, '用户喜欢桂花糕。');
+});
+
+test('runtime: update or correct cannot revive forgotten text or store secrets', async () => {
+  await resetDb();
+  const tools = await memoryTools({ persona: PERSONA_A, conversationId: 'conv_a' });
+  const remember = tools.find((t) => t.def.name === 'remember');
+  const update = tools.find((t) => t.def.name === 'update_memory');
+  const correct = tools.find((t) => t.def.name === 'correct_memory');
+  const x = await remember.handler({ text: '用户喜欢虚构桃子。' }, { persona: PERSONA_A, conversationId: 'conv_a' });
+  const y = await remember.handler({ text: '用户喜欢虚构梨子。' }, { persona: PERSONA_A, conversationId: 'conv_a' });
+  await forgetFact(x.id, { physical: true, actor: 'user' });
+  const ctx = { persona: PERSONA_A, conversationId: 'conv_a' };
+  const updated = await update.handler({ id: y.id, text: '用户喜欢虚构桃子。' }, ctx);
+  assert.equal(updated.updated, false);
+  const corrected = await correct.handler({ id: y.id, text: '用户喜欢虚构桃子。' }, ctx);
+  assert.equal(corrected.corrected, false);
+  const secret = await update.handler({ id: y.id, text: '临时密码是 FAKE_TEST_123' }, ctx);
+  assert.equal(secret.updated, false);
+  const still = await db.memoryFacts.get(y.id);
+  assert.equal(still.text, '用户喜欢虚构梨子。');
+  assert.notEqual(still.status, 'historical');
+});
+
+test('runtime: exhausted stale running jobs become failed instead of pending', async () => {
+  await resetDb();
+  await db.memoryJobs.put({
+    id: 'dead1',
+    kind: 'maintain',
+    idempotencyKey: 'maintain:dead',
+    status: 'running',
+    attempts: 5,
+    nextRunAt: 1,
+    payload: {},
+    createdAt: 1,
+    updatedAt: Date.now() - 180_000,
+  });
+  await pumpMemoryQueue();
+  const dead = await db.memoryJobs.get('dead1');
+  assert.equal(dead.status, 'error');
+  assert.match(dead.lastError ?? '', /exhausted|stale/);
 });

@@ -46,7 +46,7 @@
 
 - `pnpm exec tsc -b`
 - `pnpm build`
-- `pnpm test:wisteria-memory`（29/29）
+- `pnpm test:wisteria-memory`（34 项纯函数 + 14 项持久化/调度/工具/请求组装）
 - `pnpm test:memory-keyword`
 - `pnpm test:chatgpt-subscription`
 - `pnpm test:claude-memory-import`
@@ -59,6 +59,8 @@
 性能（本机 Node，虚构数据）：BM25 100 条约 2ms，1000 条约 15ms，10000 条约 138ms。
 
 浏览器：设置页记忆开关与记忆页筛选/手工添加/锁定确认已在 1280 与 390 宽度验证。
+
+二次审查修复：画像按当前会话可见来源重建；会话私有记录的写操作核对 conversationId 与实时开关；纠正/更新在写入前拒绝 tombstone 与秘密；耗尽重试的 stale running 任务标为 error。
 
 ## 未验证 / 限制
 

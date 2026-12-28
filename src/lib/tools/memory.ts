@@ -7,7 +7,7 @@
 
 import { db, getSettings } from '../../db';
 import { embed } from '../../api/embedding';
-import { insertNovelFacts, updateFactProtected } from '../memory/store';
+import { hasTombstone, insertNovelFacts, updateFactProtected } from '../memory/store';
 import { forgetFact, archiveFact } from '../memory/ops';
 import { factWritableByPersona } from '../memory/scope';
 import { newId } from '../id';
@@ -65,8 +65,11 @@ function rememberTool(): Tool {
       if (!text) return { added: false, error: 'empty text' };
       if (looksLikeSecret(text)) return { added: false, error: 'secret rejected' };
       if (!ctx.persona) return { added: false, error: 'no persona' };
-      const settings = await getSettings();
-      if (!settings.memoryEnabled) return { added: false, error: 'memory disabled' };
+      const gate = await requireMemoryWrite(ctx);
+      if (gate) return { added: false, error: gate };
+      if (await hasTombstone(ctx.persona.id, text)) {
+        return { added: false, error: 'tombstone', action: 'tombstone' };
+      }
 
       const emb = await embedText(text);
       const now = Date.now();
@@ -122,6 +125,7 @@ function recallTool(): Tool {
       if (!query || !ctx.persona) return { facts: [] };
       const settings = await getSettings();
       if (!settings.memoryEnabled) return { facts: [], error: 'memory disabled' };
+      if (!ctx.conversationId) return { facts: [], error: 'conversation required' };
       const k = Math.max(1, Math.min(12, args.k ?? 5));
       const facts = await retrieveFacts(ctx.persona.id, query, {
         topK: k,
@@ -165,9 +169,19 @@ function updateMemoryTool(): Tool {
       const text = clip(args.text);
       if (!id || !text) return { updated: false, error: 'id and text required' };
       if (!ctx.persona) return { updated: false, error: 'no persona' };
-      const fact = await getWritableFact(ctx.persona.id, id);
+      const gate = await requireMemoryWrite(ctx);
+      if (gate) return { updated: false, error: gate };
+      if (looksLikeSecret(text)) return { updated: false, error: 'secret rejected' };
+      if (await hasTombstone(ctx.persona.id, text)) {
+        return { updated: false, error: 'tombstone' };
+      }
+      const fact = await getWritableFact(ctx.persona.id, id, ctx.conversationId);
       if (!fact) return { updated: false, error: 'fact not found' };
       const emb = await embedText(text);
+      const gateAfter = await requireMemoryWrite(ctx);
+      if (gateAfter) return { updated: false, error: gateAfter };
+      const writableAgain = await getWritableFact(ctx.persona.id, id, ctx.conversationId);
+      if (!writableAgain) return { updated: false, error: 'fact not found' };
       const category =
         args.category !== undefined && args.category !== ''
           ? parseCategory(args.category)
@@ -208,7 +222,9 @@ function forgetMemoryTool(): Tool {
       const id = (args.id ?? '').trim();
       if (!id) return { forgotten: false, error: 'id required' };
       if (!ctx.persona) return { forgotten: false, error: 'no persona' };
-      const fact = await getWritableFact(ctx.persona.id, id);
+      const gate = await requireMemoryWrite(ctx);
+      if (gate) return { forgotten: false, error: gate };
+      const fact = await getWritableFact(ctx.persona.id, id, ctx.conversationId);
       if (!fact) return { forgotten: false, error: 'fact not found' };
       const result = await forgetFact(id, { actor: 'tool' });
       if (!result.ok) return { forgotten: false, error: result.error };
@@ -236,7 +252,13 @@ function correctMemoryTool(): Tool {
       const id = (args.id ?? '').trim();
       const text = clip(args.text);
       if (!id || !text || !ctx.persona) return { corrected: false, error: 'id and text required' };
-      const fact = await getWritableFact(ctx.persona.id, id);
+      const gate = await requireMemoryWrite(ctx);
+      if (gate) return { corrected: false, error: gate };
+      if (looksLikeSecret(text)) return { corrected: false, error: 'secret rejected' };
+      if (await hasTombstone(ctx.persona.id, text)) {
+        return { corrected: false, error: 'tombstone' };
+      }
+      const fact = await getWritableFact(ctx.persona.id, id, ctx.conversationId);
       if (!fact) return { corrected: false, error: 'fact not found' };
       if (fact.locked || fact.pinned || fact.manuallyEdited || fact.userConfirmed) {
         return { corrected: false, error: 'protected' };
@@ -245,6 +267,15 @@ function correctMemoryTool(): Tool {
         const newIdValue = await db.transaction('rw', db.memoryFacts, db.memoryTombstones, async () => {
           const current = await db.memoryFacts.get(id);
           if (!current) throw new Error('fact not found');
+          if (!factWritableByPersona(current, ctx.persona!.id, { conversationId: ctx.conversationId })) {
+            throw new Error('fact not found');
+          }
+          if (current.locked || current.pinned || current.manuallyEdited || current.userConfirmed) {
+            throw new Error('protected');
+          }
+          if (looksLikeSecret(text) || (await hasTombstone(current.personaId, text))) {
+            throw new Error('tombstone');
+          }
           await db.memoryFacts.update(id, {
             status: 'historical',
             validUntil: Date.now(),
@@ -278,6 +309,10 @@ function correctMemoryTool(): Tool {
         for (const row of rows) {
           await db.memoryContinuity.put(invalidateContinuityText(row, fact.text));
         }
+        const { refreshProfile } = await import('../memory/ops');
+        const { invalidateMemoryCache } = await import('../memory/store');
+        invalidateMemoryCache();
+        await refreshProfile(fact.personaId);
         return { corrected: true, oldId: id, id: newIdValue, text };
       } catch (err) {
         return { corrected: false, error: err instanceof Error ? err.message : String(err) };
@@ -323,7 +358,9 @@ function linkMemoryTool(): Tool {
     handler: async (input, ctx) => {
       const args = input as { fromId?: string; toId?: string };
       if (!ctx.persona) return { linked: false, error: 'no persona' };
-      const a = await getWritableFact(ctx.persona.id, (args.fromId ?? '').trim());
+      const gate = await requireMemoryWrite(ctx);
+      if (gate) return { linked: false, error: gate };
+      const a = await getWritableFact(ctx.persona.id, (args.fromId ?? '').trim(), ctx.conversationId);
       const b = await getVisibleFact(ctx.persona.id, (args.toId ?? '').trim(), ctx.conversationId);
       if (!a || !b) return { linked: false, error: 'fact not found' };
       const related = [...new Set([...(a.relatedMemoryIds ?? []), b.id])];
@@ -348,7 +385,9 @@ function archiveMemoryTool(): Tool {
     handler: async (input, ctx) => {
       const id = ((input as { id?: string }).id ?? '').trim();
       if (!id || !ctx.persona) return { archived: false, error: 'id required' };
-      const fact = await getWritableFact(ctx.persona.id, id);
+      const gate = await requireMemoryWrite(ctx);
+      if (gate) return { archived: false, error: gate };
+      const fact = await getWritableFact(ctx.persona.id, id, ctx.conversationId);
       if (!fact) return { archived: false, error: 'fact not found' };
       if (fact.locked || fact.pinned || fact.manuallyEdited || fact.userConfirmed) {
         return { archived: false, error: 'protected' };
@@ -389,13 +428,21 @@ async function getVisibleFact(
   return undefined;
 }
 
+async function requireMemoryWrite(ctx: ToolContext): Promise<string | null> {
+  const settings = await getSettings();
+  if (!settings.memoryEnabled) return 'memory disabled';
+  if (!ctx.conversationId) return 'conversation required';
+  return null;
+}
+
 async function getWritableFact(
   personaId: string,
   id: string,
+  conversationId?: string,
 ): Promise<MemoryFact | undefined> {
   const fact = await db.memoryFacts.get(id);
   if (!fact || fact.archived || fact.forgotten) return undefined;
-  if (!factWritableByPersona(fact, personaId)) return undefined;
+  if (!factWritableByPersona(fact, personaId, { conversationId })) return undefined;
   return hydrateFact(fact);
 }
 

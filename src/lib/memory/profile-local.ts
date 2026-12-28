@@ -1,5 +1,6 @@
 import type { MemoryFact, MemoryProfile, MemoryProfileClaim } from '../../types.ts';
 import { hydrateFact, isCurrentState } from './model.ts';
+import { factVisibleToPersona, type MemoryScopeOpts } from './scope.ts';
 
 export function profileIdFor(personaId: string): string {
   return `profile:${personaId}`;
@@ -9,11 +10,19 @@ export function rebuildProfileClaims(
   personaId: string,
   facts: MemoryFact[],
   previous?: MemoryProfile,
+  scope?: MemoryScopeOpts,
 ): MemoryProfile {
   const claims = new Map<string, MemoryProfileClaim>();
   for (const raw of facts) {
     const f = hydrateFact(raw);
-    if (f.personaId !== personaId && f.sharingScope !== 'user') continue;
+    if (scope) {
+      if (!factVisibleToPersona(f, personaId, scope)) continue;
+    } else if (f.personaId !== personaId && f.sharingScope !== 'user') {
+      continue;
+    }
+    if ((f.sharingScope ?? 'persona') === 'conversation' && !scope?.conversationId) {
+      continue;
+    }
     if (!isCurrentState(f) && f.status !== 'historical') continue;
     if (f.sensitivity === 'credential') continue;
     if (f.layer === 'episodic' || f.layer === 'recent') continue;
@@ -59,10 +68,14 @@ export function rebuildProfileClaims(
 export function formatProfileSlice(
   profile: MemoryProfile | undefined,
   query: string,
+  visibleFactIds?: Set<string>,
 ): string {
   if (!profile || profile.claims.length === 0) return '';
   const domain = queryDomain(query);
   const usable = profile.claims.filter((c) => {
+    if (visibleFactIds && !c.sourceFactIds.some((id) => visibleFactIds.has(id))) {
+      return false;
+    }
     if (c.status === 'expired' || c.status === 'corrected' || c.status === 'inferred') {
       return false;
     }

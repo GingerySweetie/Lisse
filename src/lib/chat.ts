@@ -660,7 +660,7 @@ async function buildBookContextBlock(branch: Message[]): Promise<string> {
   return lines.join('\n');
 }
 
-async function streamAssistant(args: {
+export async function streamAssistant(args: {
   assistantMessageId: string;
   /** User message that triggered this assistant turn (for CLWD receipt). */
   userMessageId?: string;
@@ -668,6 +668,8 @@ async function streamAssistant(args: {
   model: string;
   /** Frozen at send/edit/regenerate start. Do not re-read conversation.chatSource. */
   viaSubscription?: boolean;
+  /** Test hook: inspect the turns that will be sent on this path. */
+  captureTurns?: (turns: ChatTurn[]) => void;
   persona?: Persona;
   style?: WritingStyle;
   /** In a group conversation, the OTHER personas (not the responder). */
@@ -698,6 +700,7 @@ async function streamAssistant(args: {
     onDelta,
     onThinking,
     signal,
+    captureTurns,
   } = args;
 
   const lastUser = [...branch].reverse().find((m) => m.role === 'user');
@@ -965,6 +968,7 @@ async function streamAssistant(args: {
   }
 
   const convId = branch[0]?.conversationId ?? '';
+  captureTurns?.(turns);
 
   let tools: Tool[] = [];
   // Toy control and memory tools are independent of the general tools master

@@ -90,12 +90,25 @@ async function reclaimStaleRunning(): Promise<void> {
   const now = Date.now();
   const running = await db.memoryJobs.where('status').equals('running').toArray();
   for (const job of running) {
-    if (now - job.updatedAt < RUNNING_LEASE_MS) continue;
-    await db.memoryJobs.update(job.id, {
-      status: 'pending',
-      nextRunAt: now,
-      lastError: 'reclaimed stale running job',
-      updatedAt: now,
+    await db.transaction('rw', db.memoryJobs, async () => {
+      const current = await db.memoryJobs.get(job.id);
+      if (!current || current.status !== 'running') return;
+      if (now - current.updatedAt < RUNNING_LEASE_MS) return;
+      if (current.attempts >= MAX_ATTEMPTS) {
+        await db.memoryJobs.update(current.id, {
+          status: 'error',
+          lastError: 'exhausted retries after stale running crash',
+          nextRunAt: now,
+          updatedAt: now,
+        });
+        return;
+      }
+      await db.memoryJobs.update(current.id, {
+        status: 'pending',
+        nextRunAt: now,
+        lastError: 'reclaimed stale running job',
+        updatedAt: now,
+      });
     });
   }
 }
@@ -108,6 +121,14 @@ async function claimJob(job: MemoryJob): Promise<boolean> {
       return false;
     }
     if (current.status !== 'pending' && current.status !== 'error' && current.status !== 'running') {
+      return false;
+    }
+    if (current.attempts >= MAX_ATTEMPTS) {
+      await db.memoryJobs.update(job.id, {
+        status: 'error',
+        lastError: current.lastError ?? 'exhausted retries',
+        updatedAt: Date.now(),
+      });
       return false;
     }
     await db.memoryJobs.update(job.id, {

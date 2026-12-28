@@ -181,21 +181,36 @@ export async function updateFactProtected(
   patch: Partial<MemoryFact>,
   opts: { actor: 'user' | 'tool' | 'background' },
 ): Promise<{ ok: boolean; error?: string }> {
-  const current = await db.memoryFacts.get(id);
-  if (!current) return { ok: false, error: 'not found' };
-  const fact = hydrateFact(current);
-  if (opts.actor !== 'user' && isProtected(fact)) {
-    return { ok: false, error: 'protected' };
-  }
-  const nextVersion = (fact.version ?? 1) + 1;
-  await db.memoryFacts.update(id, {
-    ...patch,
-    version: nextVersion,
-    updatedAt: Date.now(),
-    normalizedContent: patch.text
-      ? normalizeMemoryText(patch.text)
-      : fact.normalizedContent,
+  const result = await db.transaction('rw', db.memoryFacts, db.memoryTombstones, async () => {
+    const current = await db.memoryFacts.get(id);
+    if (!current) return { ok: false, error: 'not found' };
+    const fact = hydrateFact(current);
+    if (opts.actor !== 'user' && isProtected(fact)) {
+      return { ok: false, error: 'protected' };
+    }
+    if (patch.text) {
+      const { looksLikeSecret } = await import('./secrets');
+      if (looksLikeSecret(patch.text)) return { ok: false, error: 'secret rejected' };
+      if (await hasTombstone(fact.personaId, patch.text)) {
+        return { ok: false, error: 'tombstone' };
+      }
+    }
+    const nextVersion = (fact.version ?? 1) + 1;
+    await db.memoryFacts.update(id, {
+      ...patch,
+      version: nextVersion,
+      updatedAt: Date.now(),
+      normalizedContent: patch.text
+        ? normalizeMemoryText(patch.text)
+        : fact.normalizedContent,
+    });
+    return { ok: true, personaId: fact.personaId };
   });
+  if (!result.ok) return { ok: false, error: result.error };
   invalidateMemoryCache();
+  if (result.personaId) {
+    const { refreshProfile } = await import('./ops');
+    await refreshProfile(result.personaId);
+  }
   return { ok: true };
 }

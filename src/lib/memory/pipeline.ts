@@ -5,7 +5,7 @@ import { formatDynamicMemoryBlock, formatPinnedFactsBlock, formatProceduralBlock
 import { memoryTokenBudget } from './budget';
 import { buildRetrievalQuery } from './query';
 import { queryNeedsMemory, wantsDeepRecall } from './need';
-import { formatProfileSlice, profileIdFor } from './profile-local';
+import { formatProfileSlice } from './profile-local';
 import { formatContinuityBlock } from './continuity-local';
 import { hydrateFact, isCurrentState } from './model';
 import { loadVisibleFacts } from './store';
@@ -77,7 +77,13 @@ export async function buildMemoryTurnContext(args: {
   );
   retrieved = retrieved.filter((r) => keptLines.includes(r.fact.text));
 
-  const profile = await db.memoryProfiles.get(profileIdFor(args.persona.id));
+  const { rebuildProfileClaims } = await import('./profile-local');
+  const profile = rebuildProfileClaims(args.persona.id, visible, undefined, {
+    shareUserFacts: share,
+    conversationId: args.conversationId,
+    groupMemberIds: conv?.personaIds ?? [],
+  });
+  const visibleIds = new Set(visible.map((f) => f.id));
   const { sanitizeContinuity } = await import('./continuity-local');
   const continuityRows = (await db.memoryContinuity
     .where({ personaId: args.persona.id })
@@ -102,7 +108,7 @@ export async function buildMemoryTurnContext(args: {
 
   const dynamic = formatDynamicMemoryBlock(
     {
-      profile: needs ? formatProfileSlice(profile, args.query) : '',
+      profile: needs ? formatProfileSlice(profile, args.query, visibleIds) : '',
       recent: needs ? recent : '',
       facts: retrieved.map((r) => ({
         fact: r.fact,

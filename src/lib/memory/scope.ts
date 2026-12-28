@@ -32,13 +32,22 @@ export function factVisibleToPersona(
   return f.personaId === personaId;
 }
 
-/** Shared read access never grants write access to another persona's row. */
+/** Shared read access never grants write access to another persona's row.
+ *  Writes also require a current conversation id. Conversation/private rows
+ *  can only be changed from that same conversation. */
 export function factWritableByPersona(
   fact: MemoryFact,
   personaId: string,
+  opts: { conversationId?: string } = {},
 ): boolean {
-  if (!personaId) return false;
-  return hydrateFact(fact).personaId === personaId;
+  if (!personaId || !opts.conversationId) return false;
+  const f = hydrateFact(fact);
+  if (f.personaId !== personaId) return false;
+  const scope = f.sharingScope ?? 'persona';
+  if (scope === 'conversation') {
+    return f.conversationId === opts.conversationId;
+  }
+  return true;
 }
 
 export function filterFactsForPersona(

@@ -69,6 +69,7 @@ export async function archiveFact(id: string, archived: boolean): Promise<void> 
     updatedAt: Date.now(),
   });
   invalidateMemoryCache();
+  await refreshProfile(fact.personaId);
 }
 
 export async function userEditFact(
@@ -112,8 +113,10 @@ export async function setSharingScope(
   id: string,
   sharingScope: MemoryFact['sharingScope'],
 ): Promise<void> {
+  const fact = await db.memoryFacts.get(id);
   await db.memoryFacts.update(id, { sharingScope, updatedAt: Date.now() });
   invalidateMemoryCache();
+  if (fact) await refreshProfile(fact.personaId);
 }
 
 export async function allowRewrite(personaId: string, text: string): Promise<void> {
