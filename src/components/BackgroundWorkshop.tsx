@@ -191,7 +191,7 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy, n
       {hasRoom && !status.running && /中断|未完成|达到上限/.test(status.phase ?? '') && <p role="alert" className="text-amber-800">
         已停止，保留 {status.staged?.length ?? 0} 个暂存文件。可直接继续，或点名并填写接手要求。
       </p>}
-      {config.grok && <details className="text-ink-500"><summary>后台运行与调用上限</summary>看到后台接力通知后可离开工房或锁屏。允许通知可收到结果提醒。连续 8 轮没有新文件或新修改时暂停。需要你决定、服务报错或达到 3 小时也会通知。项目保存在本机，重启后手动继续。复核通过后才能提交。</details>}
+      {config.grok && <details className="text-ink-500"><summary>后台运行与调用上限</summary>看到后台接力通知后可离开工房或锁屏。允许通知可收到结果提醒。重复读取时自动展开已读源码。连续 8 轮无新文件或修改时换人接手，再无进展 4 轮才暂停。需要你决定、服务报错或达到 3 小时也会通知。项目保存在本机，重启后手动继续。复核通过后才能提交。</details>}
       {!config.grok && <p>Cursor 后台接力最多 3 轮、3 小时。记录仅在当前进程保留。</p>}
       {wrongRepo && <p role="alert">请先连接项目仓库 {status.repo}，再继续。</p>}
       {config.grok && !hasRoom && <p className="rounded-xl bg-white/60 p-3 text-sm leading-relaxed">写下目标，看到后台运行后就可以离开。需要你回复或复核完成时会通知你。</p>}
