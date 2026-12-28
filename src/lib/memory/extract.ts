@@ -27,6 +27,8 @@ export async function extractAndStoreFacts(args: {
   try {
     const settings = await getSettings();
     if (!settings.memoryEnabled) return { added: 0 };
+    const { shouldSkipMemoryWrite } = await import('./secrets');
+    if (shouldSkipMemoryWrite(userMessage.content)) return { added: 0 };
 
     const extractKey = `extract:${userMessage.id}`;
     const already = await db.memoryFacts
@@ -96,6 +98,8 @@ export async function extractAndStoreFacts(args: {
         status: 'active',
       }),
     );
+    const latest = await getSettings();
+    if (!latest.memoryEnabled) return { added: 0 };
     const results = await insertNovelFacts(rows);
     await persistEntities(persona.id, userMessage.content);
     return { added: results.filter((r) => r.added).length };

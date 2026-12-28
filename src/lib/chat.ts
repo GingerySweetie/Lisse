@@ -21,9 +21,7 @@ import {
 import {
   buildMemoryTurnContext,
   memoryBlocksForCache,
-  enqueueMemoryJob,
-  pumpMemoryQueue,
-  summarizeContinuity,
+  afterChatTurn,
 } from './memory';
 import { availableTools, findTool, type Tool } from './tools';
 import { runToolLoop } from './tools/loop';
@@ -358,34 +356,16 @@ function scheduleFactExtraction(args: {
   if (!args.persona) return;
   if (args.assistantMessage.status !== 'done') return;
   if (!args.assistantMessage.content.trim()) return;
-  void db.memoryContinuity
-    .get(`cont:${args.conversationId}`)
-    .then((previous) =>
-      db.memoryContinuity.put(
-        summarizeContinuity({
-          conversationId: args.conversationId,
-          personaId: args.persona!.id,
-          userText: args.userMessage.content,
-          assistantText: args.assistantMessage.content,
-          previous,
-        }),
-      ),
-    )
-    .catch(() => undefined);
   const usedMemoryWrite = (args.assistantMessage.toolCalls ?? []).some(
     memoryWriteSucceeded,
   );
-  if (usedMemoryWrite) return;
-  void enqueueMemoryJob({
-    kind: 'extract',
-    idempotencyKey: `extract:${args.userMessage.id}`,
-    payload: {
-      personaId: args.persona.id,
-      conversationId: args.conversationId,
-      userMessageId: args.userMessage.id,
-      assistantMessageId: args.assistantMessage.id,
-    },
-  }).then(() => pumpMemoryQueue()).catch(() => undefined);
+  void afterChatTurn({
+    persona: args.persona,
+    conversationId: args.conversationId,
+    userMessage: args.userMessage,
+    assistantMessage: args.assistantMessage,
+    skipExtract: usedMemoryWrite,
+  }).catch(() => undefined);
 }
 
 /**

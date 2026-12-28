@@ -34,16 +34,17 @@ export async function retrieveFacts(
   const settings = await getSettings();
   if (!settings.memoryEnabled) return [];
   if (!opts.force && !queryNeedsMemory(query) && query.trim().length > 0) {
-    const pinned = await getPinnedFacts(personaId);
+    const pinned = await getPinnedFacts(personaId, opts.conversationId);
     return pinned.map((f) => ({ fact: f, score: 1, pinned: true }));
   }
 
   const topK = opts.topK ?? settings.retrievalTopK;
   const share = !!settings.memoryShareUserFacts;
+  const groupMemberIds = await groupMembersFor(opts.conversationId);
   const all = filterFactsForPersona(
     await loadVisibleFacts(personaId, share),
     personaId,
-    { shareUserFacts: share, conversationId: opts.conversationId },
+    { shareUserFacts: share, conversationId: opts.conversationId, groupMemberIds },
   ).filter(isRetrievable);
 
   if (all.length === 0) return [];
@@ -158,14 +159,18 @@ export function formatFactsBlock(facts: RetrievedFact[]): string {
   return `# 你已经知道的事（关于她，关于你们）\n${lines.join('\n')}\n\n这些是你之前积累的记忆，不是现在新听到的。请自然地用，不要刻意复述。`;
 }
 
-export async function getPinnedFacts(personaId: string): Promise<MemoryFact[]> {
+export async function getPinnedFacts(
+  personaId: string,
+  conversationId?: string,
+): Promise<MemoryFact[]> {
   const settings = await getSettings();
   if (!settings.memoryEnabled) return [];
   const share = !!settings.memoryShareUserFacts;
+  const groupMemberIds = await groupMembersFor(conversationId);
   const pinned = filterFactsForPersona(
     await loadVisibleFacts(personaId, share),
     personaId,
-    { shareUserFacts: share },
+    { shareUserFacts: share, conversationId, groupMemberIds },
   )
     .map(hydrateFact)
     .filter((f) => !!f.pinned && isRetrievable(f) && isCurrentState(f));
@@ -175,6 +180,12 @@ export async function getPinnedFacts(personaId: string): Promise<MemoryFact[]> {
 
 export function formatPinnedFactsBlock(facts: MemoryFact[]): string {
   return formatPinned(facts);
+}
+
+async function groupMembersFor(conversationId?: string): Promise<string[]> {
+  if (!conversationId) return [];
+  const conv = await db.conversations.get(conversationId);
+  return conv?.personaIds ?? [];
 }
 
 export async function checkEndpointSupportsEmbedding(

@@ -41,12 +41,17 @@ export async function buildMemoryTurnContext(args: {
     recentTurns: args.recentTurns,
   });
   const budget = memoryTokenBudget(settings, args.query);
-  const pinned = await getPinnedFacts(args.persona.id);
+  const pinned = await getPinnedFacts(args.persona.id, args.conversationId);
   const share = !!settings.memoryShareUserFacts;
+  const conv = args.conversationId ? await db.conversations.get(args.conversationId) : undefined;
   const visible = filterFactsForPersona(
     await loadVisibleFacts(args.persona.id, share),
     args.persona.id,
-    { shareUserFacts: share, conversationId: args.conversationId },
+    {
+      shareUserFacts: share,
+      conversationId: args.conversationId,
+      groupMemberIds: conv?.personaIds ?? [],
+    },
   ).map(hydrateFact);
 
   const procedural = visible.filter((f) => f.layer === 'procedural' && isCurrentState(f));
@@ -73,9 +78,12 @@ export async function buildMemoryTurnContext(args: {
   retrieved = retrieved.filter((r) => keptLines.includes(r.fact.text));
 
   const profile = await db.memoryProfiles.get(profileIdFor(args.persona.id));
-  const continuityRows = await db.memoryContinuity
+  const { sanitizeContinuity } = await import('./continuity-local');
+  const continuityRows = (await db.memoryContinuity
     .where({ personaId: args.persona.id })
-    .toArray();
+    .toArray())
+    .map((row) => sanitizeContinuity(row))
+    .filter((row): row is NonNullable<typeof row> => !!row);
   continuityRows.sort((a, b) => b.updatedAt - a.updatedAt);
 
   const recent = visible
@@ -104,7 +112,7 @@ export async function buildMemoryTurnContext(args: {
       })),
       episodes: needs ? episodes : [],
       people: needs && built.continuation ? people : [],
-      continuity: formatContinuityBlock(continuityRows, args.query),
+      continuity: needs ? formatContinuityBlock(continuityRows, args.query) : '',
       uncertain: needs ? uncertain : [],
     },
     budget,

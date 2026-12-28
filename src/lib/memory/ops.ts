@@ -16,7 +16,7 @@ export async function forgetFact(
 ): Promise<{ ok: boolean; error?: string }> {
   const fact = await db.memoryFacts.get(id);
   if (!fact) return { ok: false, error: 'not found' };
-  if (opts.actor === 'tool' && (fact.locked || fact.pinned)) {
+  if (opts.actor === 'tool' && (fact.locked || fact.pinned || fact.manuallyEdited || fact.userConfirmed)) {
     return { ok: false, error: 'protected' };
   }
   await writeTombstone({
@@ -38,7 +38,16 @@ export async function forgetFact(
   }
   invalidateMemoryCache();
   await refreshProfile(fact.personaId);
+  await invalidateContinuityForText(fact.personaId, fact.text);
   return { ok: true };
+}
+
+async function invalidateContinuityForText(personaId: string, text: string): Promise<void> {
+  const { invalidateContinuityText } = await import('./continuity-local');
+  const rows = await db.memoryContinuity.where({ personaId }).toArray();
+  for (const row of rows) {
+    await db.memoryContinuity.put(invalidateContinuityText(row, text));
+  }
 }
 
 export async function archiveFact(id: string, archived: boolean): Promise<void> {
@@ -72,7 +81,10 @@ export async function userEditFact(
     { actor: 'user' },
   );
   const fact = await db.memoryFacts.get(id);
-  if (fact) await refreshProfile(fact.personaId);
+  if (fact) {
+    await refreshProfile(fact.personaId);
+    await invalidateContinuityForText(fact.personaId, fact.text);
+  }
   return result;
 }
 

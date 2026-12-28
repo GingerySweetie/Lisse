@@ -140,6 +140,31 @@ test('D: user-shared facts recall only when sharing enabled', () => {
   assert.equal(factVisibleToPersona(row, 'persona_b', { shareUserFacts: true }), true);
 });
 
+test('D: conversation scope denies when conversationId is missing', () => {
+  const row = fact({
+    text: '本窗私事',
+    personaId: 'persona_a',
+    conversationId: 'c1',
+    sharingScope: 'conversation',
+  });
+  assert.equal(factVisibleToPersona(row, 'persona_a', {}), false);
+  assert.equal(factVisibleToPersona(row, 'persona_a', { conversationId: 'c2' }), false);
+  assert.equal(factVisibleToPersona(row, 'persona_a', { conversationId: 'c1' }), true);
+});
+
+test('D: group scope requires explicit membership', () => {
+  const row = fact({ text: '组内事实', personaId: 'persona_a', sharingScope: 'group' });
+  assert.equal(factVisibleToPersona(row, 'persona_b', { shareUserFacts: true }), false);
+  assert.equal(
+    factVisibleToPersona(row, 'persona_b', { groupMemberIds: ['persona_a', 'persona_b'] }),
+    true,
+  );
+  assert.equal(
+    factVisibleToPersona(row, 'persona_c', { groupMemberIds: ['persona_a', 'persona_b'] }),
+    false,
+  );
+});
+
 test('E: forgotten/archived facts are not retrievable', () => {
   assert.equal(isRetrievable(fact({ text: '旧事实', archived: true })), false);
   assert.equal(isRetrievable(fact({ text: '旧事实', forgotten: true, status: 'forgotten' })), false);
@@ -190,6 +215,25 @@ test('F: memory budget stays within configured cap', () => {
   assert.ok(block.kept < facts.length);
 });
 
+test('F: full dynamic block respects 500 token budget and tiny budgets', () => {
+  const long = '超长非事实区块'.repeat(80);
+  const block = formatDynamicMemoryBlock(
+    {
+      continuity: long,
+      profile: long,
+      recent: long,
+      people: [long, long],
+      episodes: [fact({ text: long })],
+      facts: [{ fact: fact({ text: '用户喜欢桂花糕' }), score: 0.9, reasons: [], pinned: false }],
+    },
+    500,
+  );
+  assert.ok(block.tokens <= 500);
+  const tiny = formatDynamicMemoryBlock({ continuity: long, profile: long }, 12);
+  assert.ok(tiny.tokens <= 12);
+  assert.equal(tiny.text.includes('超长非事实区块超长'), false);
+});
+
 test('F: MMR reduces near-duplicate crowding', () => {
   const ranked = [
     { fact: fact({ id: '1', text: '用户喜欢草莓蛋糕' }), score: 0.9, reasons: [], pinned: false },
@@ -233,6 +277,43 @@ test('continuity can carry unfinished work across windows', () => {
   });
   const block = formatContinuityBlock([row], '继续上次那个');
   assert.match(block, /未完成|回头继续|方案/);
+});
+
+test('continuity does not store secrets or inject on unrelated math', () => {
+  const row = summarizeContinuity({
+    conversationId: 'c1',
+    personaId: 'persona_a',
+    userText: '别记住这个，临时密码是 FAKE_TEST_123',
+    assistantText: '好的',
+  });
+  assert.equal(JSON.stringify(row).includes('FAKE_TEST_123'), false);
+  const block = formatContinuityBlock(
+    [{
+      ...row,
+      topic: '临时密码是 FAKE_TEST_123',
+      lastIntent: '别记住这个，临时密码是 FAKE_TEST_123',
+      unfinished: ['临时密码是 FAKE_TEST_123'],
+    }],
+    '1+1等于几？',
+  );
+  assert.equal(block, '');
+});
+
+test('completing one task does not pop an unrelated unfinished item', () => {
+  const first = summarizeContinuity({
+    conversationId: 'c1',
+    personaId: 'persona_a',
+    userText: '方案还没写完，回头继续',
+    assistantText: '好',
+  });
+  const second = summarizeContinuity({
+    conversationId: 'c1',
+    personaId: 'persona_a',
+    userText: '晚饭已经吃完了',
+    assistantText: '好',
+    previous: first,
+  });
+  assert.ok(second.unfinished.some((item) => item.includes('方案')));
 });
 
 test('experience scenarios 1-10 local expectations', () => {

@@ -7,6 +7,8 @@ import { hydrateFact } from './model';
 import { invalidateMemoryCache } from './store';
 
 const MAX_ATTEMPTS = 5;
+const RUNNING_LEASE_MS = 120_000;
+const DECAY_WINDOW_MS = 180 * 24 * 3600 * 1000;
 let pumping = false;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -35,6 +37,8 @@ export async function enqueueMemoryJob(
     nextRunAt?: number;
   },
 ): Promise<void> {
+  const settings = await getSettings();
+  if (!settings.memoryEnabled) return;
   const existing = await db.memoryJobs
     .where('idempotencyKey')
     .equals(job.idempotencyKey)
@@ -63,6 +67,7 @@ export async function pumpMemoryQueue(): Promise<void> {
     const settings = await getSettings();
     if (!settings.memoryEnabled) return;
     if (settings.memoryAutoMaintain === false) return;
+    await reclaimStaleRunning();
     const now = Date.now();
     const jobs = await db.memoryJobs
       .where('status')
@@ -81,13 +86,52 @@ export async function pumpMemoryQueue(): Promise<void> {
   }
 }
 
-async function runJob(job: MemoryJob): Promise<void> {
-  await db.memoryJobs.update(job.id, {
-    status: 'running',
-    attempts: job.attempts + 1,
-    updatedAt: Date.now(),
+async function reclaimStaleRunning(): Promise<void> {
+  const now = Date.now();
+  const running = await db.memoryJobs.where('status').equals('running').toArray();
+  for (const job of running) {
+    if (now - job.updatedAt < RUNNING_LEASE_MS) continue;
+    await db.memoryJobs.update(job.id, {
+      status: 'pending',
+      nextRunAt: now,
+      lastError: 'reclaimed stale running job',
+      updatedAt: now,
+    });
+  }
+}
+
+async function claimJob(job: MemoryJob): Promise<boolean> {
+  return db.transaction('rw', db.memoryJobs, async () => {
+    const current = await db.memoryJobs.get(job.id);
+    if (!current) return false;
+    if (current.status === 'running' && Date.now() - current.updatedAt < RUNNING_LEASE_MS) {
+      return false;
+    }
+    if (current.status !== 'pending' && current.status !== 'error' && current.status !== 'running') {
+      return false;
+    }
+    await db.memoryJobs.update(job.id, {
+      status: 'running',
+      attempts: current.attempts + 1,
+      updatedAt: Date.now(),
+    });
+    return true;
   });
+}
+
+async function runJob(job: MemoryJob): Promise<void> {
+  const claimed = await claimJob(job);
+  if (!claimed) return;
   try {
+    const settings = await getSettings();
+    if (!settings.memoryEnabled) {
+      await db.memoryJobs.update(job.id, {
+        status: 'pending',
+        nextRunAt: Date.now() + 60_000,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
     if (job.kind === 'extract') {
       const personaId = String(job.payload.personaId ?? '');
       const conversationId = String(job.payload.conversationId ?? '');
@@ -96,15 +140,17 @@ async function runJob(job: MemoryJob): Promise<void> {
       const persona = await db.personas.get(personaId);
       const userMessage = await db.messages.get(userMessageId);
       const assistantMessage = await db.messages.get(assistantMessageId);
-      if (persona && userMessage && assistantMessage) {
-        await extractAndStoreFacts({
-          persona,
-          conversationId,
-          userMessage,
-          assistantMessage,
-        });
-        await refreshProfile(personaId);
+      if (!persona || !userMessage || !assistantMessage) {
+        throw new Error('extract payload missing');
       }
+      const result = await extractAndStoreFacts({
+        persona,
+        conversationId,
+        userMessage,
+        assistantMessage,
+      });
+      if (result.error) throw new Error(result.error);
+      await refreshProfile(personaId);
     } else if (job.kind === 'profile') {
       await refreshProfile(String(job.payload.personaId ?? ''));
     } else if (job.kind === 'maintain') {
@@ -112,10 +158,11 @@ async function runJob(job: MemoryJob): Promise<void> {
     }
     await db.memoryJobs.update(job.id, { status: 'done', updatedAt: Date.now() });
   } catch (err) {
-    const attempts = job.attempts + 1;
+    const current = await db.memoryJobs.get(job.id);
+    const attempts = current?.attempts ?? job.attempts + 1;
     const delay = Math.min(30 * 60_000, 2000 * 2 ** attempts);
     await db.memoryJobs.update(job.id, {
-      status: 'error',
+      status: attempts >= MAX_ATTEMPTS ? 'error' : 'error',
       lastError: err instanceof Error ? err.message : String(err),
       nextRunAt: Date.now() + delay,
       updatedAt: Date.now(),
@@ -123,27 +170,31 @@ async function runJob(job: MemoryJob): Promise<void> {
   }
 }
 
-async function maintainOnce(): Promise<void> {
+export async function maintainOnce(now = Date.now()): Promise<void> {
   await applyTombstonesToFacts();
-  const now = Date.now();
-  const facts = await db.memoryFacts.toArray();
-  for (const raw of facts) {
+  const recent = await db.memoryFacts.where('layer').equals('recent').toArray();
+  for (const raw of recent) {
     const f = hydrateFact(raw);
-    if (f.locked || f.manuallyEdited) continue;
-    if (f.layer === 'recent' && f.validUntil && f.validUntil < now && f.status === 'active') {
+    if (f.locked || f.manuallyEdited || f.userConfirmed) continue;
+    if (f.validUntil && f.validUntil < now && f.status === 'active') {
       await db.memoryFacts.update(f.id, {
         status: 'pending',
         updatedAt: now,
       });
     }
-    if (f.layer === 'semantic' && !f.userConfirmed && (f.confidence ?? 0.7) > 0.45) {
-      const age = now - (f.lastConfirmedAt ?? f.createdAt);
-      if (age > 180 * 24 * 3600 * 1000) {
-        await db.memoryFacts.update(f.id, {
-          confidence: Math.max(0.45, (f.confidence ?? 0.7) - 0.05),
-        });
-      }
-    }
+  }
+  const semantic = await db.memoryFacts.where('layer').equals('semantic').toArray();
+  for (const raw of semantic) {
+    const f = hydrateFact(raw);
+    if (f.locked || f.manuallyEdited || f.userConfirmed) continue;
+    const anchor = f.lastDecayedAt ?? f.lastConfirmedAt ?? f.createdAt;
+    if (now - anchor < DECAY_WINDOW_MS) continue;
+    const next = Math.max(0.45, (f.confidence ?? 0.7) - 0.05);
+    if (next === (f.confidence ?? 0.7) && f.lastDecayedAt) continue;
+    await db.memoryFacts.update(f.id, {
+      confidence: next,
+      lastDecayedAt: now,
+    });
   }
   invalidateMemoryCache();
 }

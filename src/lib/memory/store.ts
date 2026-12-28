@@ -184,10 +184,7 @@ export async function updateFactProtected(
   const current = await db.memoryFacts.get(id);
   if (!current) return { ok: false, error: 'not found' };
   const fact = hydrateFact(current);
-  if (opts.actor !== 'user' && (fact.locked || fact.manuallyEdited)) {
-    return { ok: false, error: 'protected' };
-  }
-  if (opts.actor === 'background' && isProtected(fact)) {
+  if (opts.actor !== 'user' && isProtected(fact)) {
     return { ok: false, error: 'protected' };
   }
   const nextVersion = (fact.version ?? 1) + 1;

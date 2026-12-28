@@ -7,6 +7,14 @@ export function looksLikeSecret(text: string): boolean {
   return SECRET_RE.test(text);
 }
 
+export function userAskedNotToRemember(text: string): boolean {
+  return /(别记住|不要记|别记下|不要保存|不要写入记忆|别记这个)/.test(text);
+}
+
+export function shouldSkipMemoryWrite(text: string): boolean {
+  return looksLikeSecret(text) || userAskedNotToRemember(text);
+}
+
 export function sensitivityOf(text: string):
   | 'normal'
   | 'health'

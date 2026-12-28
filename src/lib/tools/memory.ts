@@ -8,7 +8,8 @@
 import { db, getSettings } from '../../db';
 import { embed } from '../../api/embedding';
 import { insertNovelFacts, updateFactProtected } from '../memory/store';
-import { forgetFact, archiveFact, allowRewrite } from '../memory/ops';
+import { forgetFact, archiveFact } from '../memory/ops';
+import { factWritableByPersona } from '../memory/scope';
 import { newId } from '../id';
 import { retrieveFacts } from '../memory/retrieve';
 import { hydrateFact, layerForCategory } from '../memory/model';
@@ -67,7 +68,6 @@ function rememberTool(): Tool {
       const settings = await getSettings();
       if (!settings.memoryEnabled) return { added: false, error: 'memory disabled' };
 
-      await allowRewrite(ctx.persona.id, text);
       const emb = await embedText(text);
       const now = Date.now();
       const category = parseCategory(args.category);
@@ -89,7 +89,7 @@ function rememberTool(): Tool {
         status: 'active',
         sharingScope: 'persona',
       });
-      const [result] = await insertNovelFacts([row], { allowRewrite: true });
+      const [result] = await insertNovelFacts([row]);
       return {
         added: result.added,
         id: result.id,
@@ -165,7 +165,7 @@ function updateMemoryTool(): Tool {
       const text = clip(args.text);
       if (!id || !text) return { updated: false, error: 'id and text required' };
       if (!ctx.persona) return { updated: false, error: 'no persona' };
-      const fact = await getVisibleFact(ctx.persona.id, id);
+      const fact = await getWritableFact(ctx.persona.id, id);
       if (!fact) return { updated: false, error: 'fact not found' };
       const emb = await embedText(text);
       const category =
@@ -208,7 +208,7 @@ function forgetMemoryTool(): Tool {
       const id = (args.id ?? '').trim();
       if (!id) return { forgotten: false, error: 'id required' };
       if (!ctx.persona) return { forgotten: false, error: 'no persona' };
-      const fact = await getVisibleFact(ctx.persona.id, id);
+      const fact = await getWritableFact(ctx.persona.id, id);
       if (!fact) return { forgotten: false, error: 'fact not found' };
       const result = await forgetFact(id, { actor: 'tool' });
       if (!result.ok) return { forgotten: false, error: result.error };
@@ -236,28 +236,52 @@ function correctMemoryTool(): Tool {
       const id = (args.id ?? '').trim();
       const text = clip(args.text);
       if (!id || !text || !ctx.persona) return { corrected: false, error: 'id and text required' };
-      const fact = await getVisibleFact(ctx.persona.id, id);
+      const fact = await getWritableFact(ctx.persona.id, id);
       if (!fact) return { corrected: false, error: 'fact not found' };
-      if (fact.locked) return { corrected: false, error: 'locked' };
-      await db.memoryFacts.update(id, {
-        status: 'historical',
-        validUntil: Date.now(),
-        updatedAt: Date.now(),
-      });
-      const now = Date.now();
-      const row = hydrateFact({
-        ...fact,
-        id: newId(),
-        text,
-        supersedes: id,
-        status: 'active',
-        userConfirmed: true,
-        createdAt: now,
-        updatedAt: now,
-        sourceType: 'tool',
-      });
-      const [result] = await insertNovelFacts([row], { allowRewrite: true });
-      return { corrected: true, oldId: id, id: result.id, text };
+      if (fact.locked || fact.pinned || fact.manuallyEdited || fact.userConfirmed) {
+        return { corrected: false, error: 'protected' };
+      }
+      try {
+        const newIdValue = await db.transaction('rw', db.memoryFacts, db.memoryTombstones, async () => {
+          const current = await db.memoryFacts.get(id);
+          if (!current) throw new Error('fact not found');
+          await db.memoryFacts.update(id, {
+            status: 'historical',
+            validUntil: Date.now(),
+            updatedAt: Date.now(),
+          });
+          const now = Date.now();
+          const row = hydrateFact({
+            id: newId(),
+            personaId: current.personaId,
+            conversationId: ctx.conversationId,
+            messageId: '',
+            text,
+            category: current.category,
+            embedding: [],
+            embeddingModel: '',
+            createdAt: now,
+            updatedAt: now,
+            layer: current.layer,
+            supersedes: id,
+            status: 'active',
+            userConfirmed: false,
+            sourceType: 'tool',
+            sourcePersonaId: current.personaId,
+            sharingScope: current.sharingScope ?? 'persona',
+          });
+          await db.memoryFacts.add(row);
+          return row.id;
+        });
+        const { invalidateContinuityText } = await import('../memory/continuity-local');
+        const rows = await db.memoryContinuity.where({ personaId: fact.personaId }).toArray();
+        for (const row of rows) {
+          await db.memoryContinuity.put(invalidateContinuityText(row, fact.text));
+        }
+        return { corrected: true, oldId: id, id: newIdValue, text };
+      } catch (err) {
+        return { corrected: false, error: err instanceof Error ? err.message : String(err) };
+      }
     },
   };
 }
@@ -299,8 +323,8 @@ function linkMemoryTool(): Tool {
     handler: async (input, ctx) => {
       const args = input as { fromId?: string; toId?: string };
       if (!ctx.persona) return { linked: false, error: 'no persona' };
-      const a = await getVisibleFact(ctx.persona.id, (args.fromId ?? '').trim());
-      const b = await getVisibleFact(ctx.persona.id, (args.toId ?? '').trim());
+      const a = await getWritableFact(ctx.persona.id, (args.fromId ?? '').trim());
+      const b = await getVisibleFact(ctx.persona.id, (args.toId ?? '').trim(), ctx.conversationId);
       if (!a || !b) return { linked: false, error: 'fact not found' };
       const related = [...new Set([...(a.relatedMemoryIds ?? []), b.id])];
       const result = await updateFactProtected(a.id, { relatedMemoryIds: related }, { actor: 'tool' });
@@ -324,9 +348,11 @@ function archiveMemoryTool(): Tool {
     handler: async (input, ctx) => {
       const id = ((input as { id?: string }).id ?? '').trim();
       if (!id || !ctx.persona) return { archived: false, error: 'id required' };
-      const fact = await getVisibleFact(ctx.persona.id, id);
+      const fact = await getWritableFact(ctx.persona.id, id);
       if (!fact) return { archived: false, error: 'fact not found' };
-      if (fact.locked) return { archived: false, error: 'locked' };
+      if (fact.locked || fact.pinned || fact.manuallyEdited || fact.userConfirmed) {
+        return { archived: false, error: 'protected' };
+      }
       await archiveFact(id, true);
       return { archived: true, id };
     },
@@ -346,15 +372,31 @@ function clip(raw?: string, max = MAX_TEXT): string {
 async function getVisibleFact(
   personaId: string,
   id: string,
+  conversationId?: string,
 ): Promise<MemoryFact | undefined> {
   const fact = await db.memoryFacts.get(id);
   if (!fact || fact.archived || fact.forgotten) return undefined;
   const settings = await getSettings();
-  if (fact.personaId === personaId) return hydrateFact(fact);
-  if (settings.memoryShareUserFacts && fact.sharingScope === 'user') {
+  const { factVisibleToPersona } = await import('../memory/scope');
+  if (
+    factVisibleToPersona(fact, personaId, {
+      shareUserFacts: !!settings.memoryShareUserFacts,
+      conversationId,
+    })
+  ) {
     return hydrateFact(fact);
   }
   return undefined;
+}
+
+async function getWritableFact(
+  personaId: string,
+  id: string,
+): Promise<MemoryFact | undefined> {
+  const fact = await db.memoryFacts.get(id);
+  if (!fact || fact.archived || fact.forgotten) return undefined;
+  if (!factWritableByPersona(fact, personaId)) return undefined;
+  return hydrateFact(fact);
 }
 
 async function embedText(

@@ -12,6 +12,7 @@ export { extractAndStoreFacts } from './extract';
 export { buildMemoryTurnContext, memoryBlocksForCache } from './pipeline';
 export { bootstrapMemoryQueue, enqueueMemoryJob, pumpMemoryQueue } from './queue';
 export { summarizeContinuity } from './continuity-local';
+export { afterChatTurn } from './runtime';
 export {
   parseClaudeMemoriesExport,
   type ClaudeMemoryAtom,

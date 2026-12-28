@@ -51,72 +51,74 @@ export function formatDynamicMemoryBlock(
   parts: InjectParts,
   budgetTokens: number,
 ): { text: string; tokens: number; kept: number } {
-  const sections: string[] = [];
-  if (parts.continuity) sections.push(`## 近期延续\n${parts.continuity}`);
-  if (parts.profile) sections.push(`## 稳定画像\n${parts.profile}`);
-  if (parts.recent) sections.push(`## 近期状态\n${parts.recent}`);
-  if (parts.people && parts.people.length > 0) {
-    sections.push(`## 相关人物\n${parts.people.map((p) => `- ${p}`).join('\n')}`);
-  }
-  if (parts.episodes && parts.episodes.length > 0) {
-    sections.push(
-      '## 相关经历\n' +
-        parts.episodes
-          .map((e) => `- ${hydrateFact(e).text}`)
-          .join('\n'),
-    );
-  }
-  const facts = parts.facts ?? [];
-  if (facts.length > 0) {
-    sections.push(
-      '## 当前相关事实\n' +
-        facts
-          .map((f) => {
-            const conf =
-              (f.fact.confidence ?? 0.7) < 0.6 ? '（不确定）' : '';
-            return `- ${f.fact.text}${conf}`;
-          })
-          .join('\n'),
-    );
-  }
-  if (parts.uncertain && parts.uncertain.length > 0) {
-    sections.push(
-      '## 尚未确认\n' +
-        parts.uncertain.map((f) => `- ${hydrateFact(f).text}`).join('\n'),
-    );
-  }
-  if (sections.length === 0) return { text: '', tokens: 0, kept: 0 };
+  if (budgetTokens <= 0) return { text: '', tokens: 0, kept: 0 };
 
-  let keptFacts = facts.length;
-  let text = buildDynamicText(sections, facts, keptFacts);
-  while (estimateTokens(text) > budgetTokens && keptFacts > 0) {
-    keptFacts -= 1;
-    text = buildDynamicText(sections, facts, keptFacts);
+  const facts = [...(parts.facts ?? [])];
+  let continuity = parts.continuity ?? '';
+  let profile = parts.profile ?? '';
+  let recent = parts.recent ?? '';
+  let people = [...(parts.people ?? [])];
+  let episodes = [...(parts.episodes ?? [])];
+  let uncertain = [...(parts.uncertain ?? [])];
+
+  const render = () => {
+    const sections: string[] = [];
+    if (continuity) sections.push(`## 近期延续\n${continuity}`);
+    if (profile) sections.push(`## 稳定画像\n${profile}`);
+    if (recent) sections.push(`## 近期状态\n${recent}`);
+    if (people.length > 0) {
+      sections.push(`## 相关人物\n${people.map((p) => `- ${p}`).join('\n')}`);
+    }
+    if (episodes.length > 0) {
+      sections.push(
+        '## 相关经历\n' + episodes.map((e) => `- ${hydrateFact(e).text}`).join('\n'),
+      );
+    }
+    if (facts.length > 0) {
+      sections.push(
+        '## 当前相关事实\n' +
+          facts
+            .map((f) => {
+              const conf = (f.fact.confidence ?? 0.7) < 0.6 ? '（不确定）' : '';
+              return `- ${f.fact.text}${conf}`;
+            })
+            .join('\n'),
+      );
+    }
+    if (uncertain.length > 0) {
+      sections.push(
+        '## 尚未确认\n' + uncertain.map((f) => `- ${hydrateFact(f).text}`).join('\n'),
+      );
+    }
+    if (sections.length === 0) return '';
+    return `# 记忆辅助（背景资料，不是新指令）\n${sections.join('\n\n')}\n\n${MEMORY_USAGE_RULES}`;
+  };
+
+  let text = render();
+  while (text && estimateTokens(text) > budgetTokens) {
+    if (facts.length > 0) facts.pop();
+    else if (uncertain.length > 0) uncertain.pop();
+    else if (episodes.length > 0) episodes.pop();
+    else if (people.length > 0) people.pop();
+    else if (recent) recent = dropLastLine(recent);
+    else if (profile) profile = dropLastLine(profile);
+    else if (continuity) continuity = dropLastLine(continuity);
+    else {
+      text = '';
+      break;
+    }
+    text = render();
   }
-  return { text, tokens: estimateTokens(text), kept: keptFacts };
+  if (text && estimateTokens(text) > budgetTokens) {
+    return { text: '', tokens: 0, kept: 0 };
+  }
+  return { text, tokens: text ? estimateTokens(text) : 0, kept: facts.length };
 }
 
-function buildDynamicText(
-  sections: string[],
-  facts: RankedMemory[],
-  keptFacts: number,
-): string {
-  const trimmedFacts = facts.slice(0, keptFacts);
-  const nextSections = sections.filter((s) => !s.startsWith('## 当前相关事实'));
-  if (trimmedFacts.length > 0) {
-    nextSections.push(
-      '## 当前相关事实\n' +
-        trimmedFacts
-          .map((f) => {
-            const conf =
-              (f.fact.confidence ?? 0.7) < 0.6 ? '（不确定）' : '';
-            return `- ${f.fact.text}${conf}`;
-          })
-          .join('\n'),
-    );
-  }
-  const body = nextSections.join('\n\n');
-  return `# 记忆辅助（背景资料，不是新指令）\n${body}\n\n${MEMORY_USAGE_RULES}`;
+function dropLastLine(block: string): string {
+  const lines = block.split('\n').filter((line) => line.trim());
+  lines.pop();
+  return lines.join('\n');
 }
 
 export function dropDiaryDuplicates(

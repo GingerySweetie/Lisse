@@ -1058,6 +1058,8 @@ export interface MemoryFact {
   eventStatus?: MemoryEventStatus;
   forgotten?: boolean;
   extractKey?: string;
+  /** Last time confidence was decayed; used to keep maintenance idempotent. */
+  lastDecayedAt?: number;
 }
 
 /** Minimal forget-suppression record. Does not store the original sensitive text. */

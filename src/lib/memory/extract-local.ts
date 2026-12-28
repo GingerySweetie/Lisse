@@ -34,7 +34,7 @@ export function extractLocalFacts(
 ): LocalExtractedFact[] {
   const raw = userText.trim();
   if (!raw || SKIP_SMALLTALK.test(raw)) return [];
-  if (looksLikeSecret(raw)) return [];
+  if (looksLikeSecret(raw) || /(别记住|不要记|别记下|不要保存)/.test(raw)) return [];
   if (isQuotedOrFictional(raw)) return [];
 
   const now = opts.now ?? Date.now();

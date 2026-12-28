@@ -1,0 +1,299 @@
+/**
+ * Persistence / queue / tool / request-path tests with fictional data.
+ * Run: node --experimental-strip-types --import ./scripts/ts-ext-loader.mjs --test scripts/test-wisteria-memory-runtime.mjs
+ */
+import 'fake-indexeddb/auto';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { db, saveSettings } from '../src/db/index.ts';
+import { afterChatTurn } from '../src/lib/memory/runtime.ts';
+import { extractAndStoreFacts } from '../src/lib/memory/extract.ts';
+import { buildMemoryTurnContext } from '../src/lib/memory/pipeline.ts';
+import { enqueueMemoryJob, pumpMemoryQueue, maintainOnce } from '../src/lib/memory/queue.ts';
+import { memoryTools } from '../src/lib/tools/memory.ts';
+import { forgetFact } from '../src/lib/memory/ops.ts';
+import { applyTombstonesToFacts } from '../src/lib/memory/ops.ts';
+import { insertNovelFacts } from '../src/lib/memory/store.ts';
+import { newId } from '../src/lib/id.ts';
+
+const PERSONA_A = {
+  id: 'persona_a',
+  name: '测试人格A',
+  avatar: 'A',
+  color: '#000',
+  systemPrompt: 'A',
+  createdAt: 1,
+  updatedAt: 1,
+};
+const PERSONA_B = {
+  id: 'persona_b',
+  name: '测试人格B',
+  avatar: 'B',
+  color: '#000',
+  systemPrompt: 'B',
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+async function resetDb() {
+  await db.delete();
+  await db.open();
+  await db.personas.bulkPut([PERSONA_A, PERSONA_B]);
+  await saveSettings({
+    memoryEnabled: true,
+    memoryAutoMaintain: true,
+    memoryShareUserFacts: false,
+    embeddingEndpointId: null,
+    embeddingModel: null,
+    extractorEndpointId: null,
+    extractorModel: null,
+  });
+}
+
+function msg(partial) {
+  return {
+    id: partial.id ?? newId(),
+    conversationId: partial.conversationId ?? 'conv_a',
+    parentId: null,
+    role: partial.role,
+    content: partial.content,
+    status: 'done',
+    createdAt: partial.createdAt ?? Date.now(),
+  };
+}
+
+test('runtime: disabled memory does not write continuity or enqueue', async () => {
+  await resetDb();
+  await saveSettings({ memoryEnabled: false });
+  const user = msg({ role: 'user', content: '我喜欢桂花糕' });
+  const assistant = msg({ role: 'assistant', content: '记下了' });
+  await db.messages.bulkPut([user, assistant]);
+  await afterChatTurn({
+    persona: PERSONA_A,
+    conversationId: 'conv_a',
+    userMessage: user,
+    assistantMessage: assistant,
+  });
+  assert.equal(await db.memoryContinuity.count(), 0);
+  assert.equal(await db.memoryJobs.count(), 0);
+  assert.equal(await db.memoryFacts.count(), 0);
+});
+
+test('runtime: re-enable does not extract messages from the disabled window', async () => {
+  await resetDb();
+  await saveSettings({ memoryEnabled: false });
+  const user = msg({ id: 'u_off', role: 'user', content: '我喜欢桂花糕' });
+  const assistant = msg({ id: 'a_off', role: 'assistant', content: '好' });
+  await afterChatTurn({
+    persona: PERSONA_A,
+    conversationId: 'conv_a',
+    userMessage: user,
+    assistantMessage: assistant,
+  });
+  await saveSettings({ memoryEnabled: true });
+  await pumpMemoryQueue();
+  assert.equal(await db.memoryFacts.count(), 0);
+});
+
+test('runtime: secret and do-not-remember text never persist or inject', async () => {
+  await resetDb();
+  const user = msg({
+    id: 'u_secret',
+    role: 'user',
+    content: '别记住这个，临时密码是 FAKE_TEST_123',
+  });
+  const assistant = msg({ id: 'a_secret', role: 'assistant', content: '好' });
+  await db.messages.bulkPut([user, assistant]);
+  await afterChatTurn({
+    persona: PERSONA_A,
+    conversationId: 'conv_a',
+    userMessage: user,
+    assistantMessage: assistant,
+  });
+  const continuity = await db.memoryContinuity.toArray();
+  const facts = await db.memoryFacts.toArray();
+  assert.equal(JSON.stringify(continuity).includes('FAKE_TEST_123'), false);
+  assert.equal(JSON.stringify(facts).includes('FAKE_TEST_123'), false);
+
+  const apiCtx = await buildMemoryTurnContext({
+    persona: PERSONA_A,
+    conversationId: 'conv_b',
+    query: '1+1等于几？',
+    recentTurns: ['1+1等于几？'],
+  });
+  const consultCtx = await buildMemoryTurnContext({
+    persona: PERSONA_A,
+    conversationId: 'consult_1',
+    query: '1+1等于几？',
+    recentTurns: ['1+1等于几？'],
+  });
+  assert.equal(apiCtx.dynamicBlock.includes('FAKE_TEST_123'), false);
+  assert.equal(consultCtx.dynamicBlock.includes('FAKE_TEST_123'), false);
+  assert.equal(apiCtx.pinnedBlock.includes('FAKE_TEST_123'), false);
+});
+
+test('runtime: tools cannot revive forgotten facts or rewrite protected rows', async () => {
+  await resetDb();
+  const tools = await memoryTools({ persona: PERSONA_A, conversationId: 'conv_a' });
+  const remember = tools.find((t) => t.def.name === 'remember');
+  const correct = tools.find((t) => t.def.name === 'correct_memory');
+  const first = await remember.handler({ text: '用户喜欢桂花糕。' }, { persona: PERSONA_A, conversationId: 'conv_a' });
+  assert.equal(first.added, true);
+  await forgetFact(first.id, { physical: true, actor: 'user' });
+  const again = await remember.handler({ text: '用户喜欢桂花糕。' }, { persona: PERSONA_A, conversationId: 'conv_a' });
+  assert.equal(again.added, false);
+  assert.equal(again.action, 'tombstone');
+
+  const kept = await remember.handler({ text: '用户住在虚构城。' }, { persona: PERSONA_A, conversationId: 'conv_a' });
+  await db.memoryFacts.update(kept.id, { locked: true, pinned: true, userConfirmed: true });
+  const denied = await correct.handler(
+    { id: kept.id, text: '用户住在另一座城。' },
+    { persona: PERSONA_A, conversationId: 'conv_a' },
+  );
+  assert.equal(denied.corrected, false);
+});
+
+test('runtime: shared read cannot modify another persona fact', async () => {
+  await resetDb();
+  await saveSettings({ memoryShareUserFacts: true });
+  await db.memoryFacts.add({
+    id: 'shared1',
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    text: '用户喜欢桂花糕。',
+    category: 'preference',
+    embedding: [],
+    embeddingModel: '',
+    sharingScope: 'user',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const tools = await memoryTools({ persona: PERSONA_B, conversationId: 'conv_b' });
+  const update = tools.find((t) => t.def.name === 'update_memory');
+  const result = await update.handler(
+    { id: 'shared1', text: '被B改掉' },
+    { persona: PERSONA_B, conversationId: 'conv_b' },
+  );
+  assert.equal(result.updated, false);
+  const row = await db.memoryFacts.get('shared1');
+  assert.equal(row.text, '用户喜欢桂花糕。');
+});
+
+test('runtime: extract error does not mark job done; stale running is reclaimed', async () => {
+  await resetDb();
+  await enqueueMemoryJob({
+    kind: 'extract',
+    idempotencyKey: 'extract:missing',
+    payload: {
+      personaId: 'persona_a',
+      conversationId: 'conv_a',
+      userMessageId: 'missing_u',
+      assistantMessageId: 'missing_a',
+    },
+  });
+  await pumpMemoryQueue();
+  const failed = await db.memoryJobs.where('idempotencyKey').equals('extract:missing').first();
+  assert.equal(failed.status, 'error');
+
+  await db.memoryJobs.put({
+    id: 'stale1',
+    kind: 'maintain',
+    idempotencyKey: 'maintain:stale',
+    status: 'running',
+    attempts: 1,
+    nextRunAt: 1,
+    payload: {},
+    createdAt: 1,
+    updatedAt: Date.now() - 180_000,
+  });
+  await db.memoryJobs.put({
+    id: 'live1',
+    kind: 'maintain',
+    idempotencyKey: 'maintain:live',
+    status: 'running',
+    attempts: 1,
+    nextRunAt: 1,
+    payload: {},
+    createdAt: 1,
+    updatedAt: Date.now(),
+  });
+  await pumpMemoryQueue();
+  const stale = await db.memoryJobs.get('stale1');
+  const live = await db.memoryJobs.get('live1');
+  assert.notEqual(stale.status, 'running');
+  assert.equal(live.status, 'running');
+});
+
+test('runtime: confidence decay is idempotent across repeated maintenance', async () => {
+  await resetDb();
+  const old = Date.now() - 200 * 24 * 3600 * 1000;
+  await db.memoryFacts.add({
+    id: 'decay1',
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    text: '用户喜欢虚构茶。',
+    category: 'preference',
+    embedding: [],
+    embeddingModel: '',
+    layer: 'semantic',
+    confidence: 0.7,
+    createdAt: old,
+    updatedAt: old,
+  });
+  await maintainOnce();
+  const once = await db.memoryFacts.get('decay1');
+  await maintainOnce();
+  const twice = await db.memoryFacts.get('decay1');
+  assert.equal(once.confidence, twice.confidence);
+  assert.ok((once.confidence ?? 1) < 0.7);
+});
+
+test('runtime: tombstone replay after backup-like restore keeps forgotten facts gone', async () => {
+  await resetDb();
+  await insertNovelFacts([{
+    id: 'gone1',
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    text: '用户喜欢桂花糕。',
+    category: 'preference',
+    embedding: [],
+    embeddingModel: '',
+    createdAt: 1,
+    updatedAt: 1,
+  }]);
+  await forgetFact('gone1', { physical: true, actor: 'user' });
+  await db.memoryFacts.add({
+    id: 'gone1',
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    text: '用户喜欢桂花糕。',
+    category: 'preference',
+    embedding: [],
+    embeddingModel: '',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  await applyTombstonesToFacts();
+  const restored = await db.memoryFacts.get('gone1');
+  assert.equal(restored.forgotten, true);
+});
+
+test('runtime: local extract still stores without embeddings', async () => {
+  await resetDb();
+  const user = msg({ id: 'u_like', role: 'user', content: '我喜欢桂花糕' });
+  const assistant = msg({ id: 'a_like', role: 'assistant', content: '好' });
+  const result = await extractAndStoreFacts({
+    persona: PERSONA_A,
+    conversationId: 'conv_a',
+    userMessage: user,
+    assistantMessage: assistant,
+  });
+  assert.ok(result.added >= 1);
+  const facts = await db.memoryFacts.toArray();
+  assert.ok(facts.some((f) => f.text.includes('桂花糕')));
+  assert.ok(facts.every((f) => !f.embedding?.length));
+});

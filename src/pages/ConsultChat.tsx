@@ -26,8 +26,7 @@ import { availableTools } from '../lib/tools';
 import {
   buildMemoryTurnContext,
   memoryBlocksForCache,
-  enqueueMemoryJob,
-  pumpMemoryQueue,
+  afterChatTurn,
 } from '../lib/memory';
 import { runToolLoop } from '../lib/tools/loop';
 import type { Attachment, Message, ToolCallRecord } from '../types';
@@ -512,17 +511,13 @@ export default function ConsultChatPage() {
         currentLeafId: assistantId,
         updatedAt: Date.now(),
       });
-      if (personaForMemory && liveSettings.memoryEnabled && finalAssistant.status === 'done') {
-        void enqueueMemoryJob({
-          kind: 'extract',
-          idempotencyKey: `extract:${userMessage.id}`,
-          payload: {
-            personaId: personaForMemory.id,
-            conversationId: conv.id,
-            userMessageId: userMessage.id,
-            assistantMessageId: finalAssistant.id,
-          },
-        }).then(() => pumpMemoryQueue()).catch(() => undefined);
+      if (personaForMemory && finalAssistant.status === 'done') {
+        void afterChatTurn({
+          persona: personaForMemory,
+          conversationId: conv.id,
+          userMessage,
+          assistantMessage: finalAssistant,
+        }).catch(() => undefined);
       }
       await saveSettings({
         defaultEndpointId: ep.id,
