@@ -132,6 +132,24 @@ class WorkshopService : Service() {
         }
     }
     override fun onBind(intent: Intent?): IBinder? = null
+    private fun notifyResult(result: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = "workshop_results"
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(NotificationChannel(channel,"工房任务结果",NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val builder = NotificationCompat.Builder(this,channel)
+            .setSmallIcon(android.R.drawable.stat_notify_more)
+            .setContentTitle("炼金工房 · Codex × Grok")
+            .setContentText(result)
+            .setAutoCancel(true)
+        packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+            builder.setContentIntent(PendingIntent.getActivity(this,ID + 1,launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+        }
+        manager.notify(ID + 1,builder.build())
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") {
             stop()
@@ -181,7 +199,18 @@ class WorkshopService : Service() {
                         synchronized(Companion) {
                             RelayReplies.interrupted(state)
                             state.put("pausing",false)
-                            runCatching { save() }.onFailure { append("工房","本机保存失败，请检查存储空间") }
+                            val saved = runCatching { save() }.onFailure { append("工房","本机保存失败，请检查存储空间") }
+                            if (grok && !job.cancelled.get()) {
+                                val result = when {
+                                    saved.isFailure -> "保存失败，请返回工房检查"
+                                    state.optBoolean("waiting") -> "需要你回复，打开工房查看"
+                                    state.optBoolean("approved") -> "复核通过，等待你确认提交"
+                                    state.optString("phase").contains("上限") -> "本轮达到上限，可回工房继续"
+                                    state.optString("phase") == "已暂停" -> "项目已暂停"
+                                    else -> "接力中断，打开工房查看进度"
+                                }
+                                runCatching { notifyResult(result) }
+                            }
                             worker = null
                         }
                         stopSelf(startId)
