@@ -16,6 +16,8 @@ const COLORS = [
   '#7AB8D8',
 ];
 
+import SkillEditor from '../components/SkillEditor';
+
 export default function PersonasPage() {
   const personas = useLiveQuery(
     () => db.personas.orderBy('createdAt').toArray(),
@@ -173,6 +175,7 @@ function PersonaEditor({
   const [name, setName] = useState(persona?.name ?? '');
   const [avatar, setAvatar] = useState(persona?.avatar ?? '✨');
   const [color, setColor] = useState(persona?.color ?? COLORS[0]);
+  const [skills, setSkills] = useState(persona?.skills ?? []);
   const [systemPrompt, setSystemPrompt] = useState(persona?.systemPrompt ?? '');
   const [notes, setNotes] = useState(persona?.notes ?? '');
   const [styleChoice, setStyleChoice] = useState(() => initialStyleChoice(persona));
@@ -188,7 +191,13 @@ function PersonaEditor({
       return;
     }
     const now = Date.now();
+    const names = skills.map(s => s.name.trim().normalize('NFKC').toLowerCase());
+    if (skills.some(s => !s.name.trim() || !s.markdown.trim()) || new Set(names).size !== names.length) {
+      alert('请填写每项 Skill 的名称和正文，名称不能重复');
+      return;
+    }
     await db.personas.put({
+      skills,
       id: persona?.id ?? newId(),
       name: name.trim(),
       avatar: avatar.trim().slice(0, 2) || '✨',
@@ -272,6 +281,8 @@ function PersonaEditor({
               ))}
             </select>
           </label>
+
+          <SkillEditor items={skills} change={setSkills} />
 
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-ink-500">
