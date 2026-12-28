@@ -111,6 +111,13 @@ if ! grep -q 'android.permission.FOREGROUND_SERVICE_DATA_SYNC' "$MANIFEST"; then
     "$MANIFEST"
   rm -f "$MANIFEST.bak"
 fi
+if ! grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST"; then
+  echo "[postsync] adding ACCESS_NETWORK_STATE permission"
+  sed -i.bak \
+    's|<application|<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application|' \
+    "$MANIFEST"
+  rm -f "$MANIFEST.bak"
+fi
 if ! grep -q 'android.permission.POST_NOTIFICATIONS' "$MANIFEST"; then
   echo "[postsync] adding POST_NOTIFICATIONS permission"
   sed -i.bak \

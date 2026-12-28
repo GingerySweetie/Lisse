@@ -97,6 +97,9 @@ type RunState = 'idle' | 'running' | 'done' | 'error';
 type Engine = 'local' | 'cursor';
 type Mode = 'duo' | Engine | 'relay' | 'grok';
 const MODE_KEY = 'workshop_mode_v2';
+const GROK_OFF = 'workshop_grok_disconnected';
+const GROK_MODEL = 'workshop_grok_model';
+const RELAY_MODEL = 'workshop_relay_model';
 const GROK_KEY = 'workshop_grok_api_key';
 function initialMode(): Mode {
   const mode = localStorage.getItem(MODE_KEY);
@@ -129,7 +132,7 @@ function isCheapModel(model: string): boolean {
 
 // ─── Main Page ──────────────────────────────────────────────────────
 
-export default function WorkshopPage() {
+export default function WorkshopPage({notificationRoom}: {notificationRoom?:string} = {}) {
   const endpoints = useLiveQuery(() => db.endpoints.toArray(), [], []);
   const handoffJobs = useLiveQuery(
     () => db.handoffJobs.orderBy('created_at').reverse().limit(20).toArray(),
@@ -141,7 +144,7 @@ export default function WorkshopPage() {
     getSettings().then(setSettings);
   }, []);
 
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const [mode, setMode] = useState<Mode>(() => notificationRoom ? "duo" : initialMode());
   const engine: Engine = mode === 'local' ? 'local' : 'cursor';
   const relay = mode === 'relay';
   const duo = mode === 'duo';
@@ -181,7 +184,7 @@ export default function WorkshopPage() {
   function say(who: RelayLine['who'], text: string) {
     setLines(old => [...old, {who, text}]);
   }
-  const [relayModel, setRelayModel] = useState('');
+  const [relayModel, setRelayModel] = useState(() => localStorage.getItem(RELAY_MODEL) ?? '');
   const relayController = useRef<AbortController | null>(null);
   useEffect(() => () => relayController.current?.abort(), []);
   const [agentMode, setAgentMode] = useState<'agent' | 'plan'>('agent');
@@ -313,6 +316,25 @@ export default function WorkshopPage() {
     }
   }, [cursorKey, cursorBase]);
 
+  // Revalidate saved credentials once per entry, never start a paid task on mount.
+  const [settingsOpen,setSettingsOpen] = useState(false);
+  const savedDuo = duo && !localStorage.getItem(GROK_OFF) && !!ghToken.trim()
+    && !!parseRepoInput(repoInput) && isXaiApiKey(normalizeCursorApiKey(cursorKey))
+    && cursorKey === keyFor(mode) && ghToken === localStorage.getItem(GH_TOKEN_KEY)
+    && repoInput === localStorage.getItem(GH_REPO_KEY);
+  const duoModel = cursorModelId || (savedDuo ? localStorage.getItem(GROK_MODEL) || pickXaiModel([]) : '');
+  const restoredGrok = useRef(false);
+  useEffect(() => {
+    if (!directGrok || duo) { restoredGrok.current = false; return; }
+    if (restoredGrok.current || cursorMe || cursorConnecting) return;
+    restoredGrok.current = true;
+    if (localStorage.getItem(GROK_OFF) || !ghToken.trim() || !parseRepoInput(repoInput)
+      || !isXaiApiKey(normalizeCursorApiKey(cursorKey))
+      || cursorKey !== keyFor(mode) || ghToken !== localStorage.getItem(GH_TOKEN_KEY)
+      || repoInput !== localStorage.getItem(GH_REPO_KEY)) return;
+    void handleCursorConnect();
+  }, [directGrok,duo]);
+
   async function handleCursorConnect() {
     setCursorError('');
     setCursorConnecting(true);
@@ -380,7 +402,12 @@ export default function WorkshopPage() {
     localStorage.setItem(GH_REPO_KEY, repoInput);
     const models = ids.map((id) => ({ id, displayName: id }));
     setCursorModels(models);
-    setCursorModelId(pickXaiModel(ids));
+    const preferred = localStorage.getItem(GROK_MODEL);
+    const chosen = preferred && ids.includes(preferred) ? preferred : pickXaiModel(ids);
+    setCursorModelId(chosen);
+    localStorage.setItem(GROK_MODEL,chosen);
+    setSettingsOpen(false);
+    localStorage.removeItem(GROK_OFF);
     setCursorMe({
       apiKeyName: 'Grok API',
       createdAt: new Date().toISOString(),
@@ -953,10 +980,13 @@ export default function WorkshopPage() {
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl space-y-4 px-3 py-4 md:px-6">
+          {duo && <button type="button" className="text-xs text-ink-500" aria-expanded={settingsOpen || !savedDuo}
+            onClick={() => setSettingsOpen(v => !v)}>⚙ 引擎、密钥与仓库 · {savedDuo ? settingsOpen ? '收起' : '已配置' : '首次设置'}</button>}
+          <div hidden={duo && savedDuo && !settingsOpen} className="space-y-3">
           {!live && <fieldset disabled={cursorConnecting || runState === 'running'}>
             <EngineSwitch mode={mode} onChange={switchEngine} />
           </fieldset>}
-          {duo && !cursorMe && <p className="text-sm">展开下方 Grok，连接原有 xAI Key 和 GitHub 仓库即可开始，无需 Cursor Key。</p>}
+          {duo && !savedDuo && !cursorMe && <p className="text-sm">{cursorConnecting ? '正在验证 Grok 和 GitHub…' : '连接一次 Grok 和 GitHub，之后打开工房自动恢复。'}</p>}
           {relay && <div className="rounded-xl bg-sky-50 px-4 py-3 text-sm text-sky-900">
             <strong>Codex ↔ Cursor · 自动对话</strong>
             <p>你给一次目标，Codex 直接向 Cursor 派工。Cursor 回报修改与测试，Codex 看实际代码并回复，直到通过或达到轮数上限。</p>
@@ -964,7 +994,7 @@ export default function WorkshopPage() {
           </div>}
 
           {engine === 'cursor' ? (
-            <CursorSetupCard
+            <fieldset disabled={cursorConnecting} className="min-w-0"><CursorSetupCard
               grokKey={directGrok}
               key={mode + (cursorMe ? '-on' : '-off')}
               apiKey={cursorKey}
@@ -980,8 +1010,11 @@ export default function WorkshopPage() {
               error={cursorError}
               resolvedBase={resolveCursorApiBase(cursorBase)}
               onConnect={handleCursorConnect}
-              onDisconnect={handleCursorDisconnect}
-            />
+              onDisconnect={() => {
+                if (directGrok) localStorage.setItem(GROK_OFF, '1');
+                handleCursorDisconnect();
+              }}
+            /></fieldset>
           ) : (
             <GitHubSetupCard
               token={ghToken}
@@ -998,30 +1031,35 @@ export default function WorkshopPage() {
             />
           )}
 
+          {savedDuo && !cursorMe && <button type="button" className="text-xs" onClick={() => {
+            localStorage.setItem(GROK_OFF,'1'); setCursorModelId(''); setSettingsOpen(true);
+          }}>断开自动连接</button>}
+          </div>
           {(relay || duo) && (
             <div className="space-y-2 rounded-xl border border-ink-200 p-3 text-sm text-ink-700">
-                {duo ? <p className="text-sm"><strong>Codex ↔ Grok · 项目群聊</strong><br/>使用现有 xAI Key 和 ChatGPT 订阅。源码与修改会发给模型，按账户实际计费。项目与暂存修改保存在本机，双方都能动手，由另一方复核。</p> : <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>}
+                {duo ? <p className="text-sm"><strong>Codex ↔ Grok · 项目群聊</strong><br/>默认 Grok 施工，Codex 复核。源码与修改发给模型，按账户计费。</p> : <p className="text-xs">Android 订阅 · 自动创建 PR，手动合并。任务、补充与代码差异会交给 Codex，计划和修复意见交给 Cursor。双方均可能消耗额度。</p>}
                 <details className="space-y-2" open={!duo || !(relayModel.trim() || (settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel))}>
-                <summary className="cursor-pointer py-1 text-xs">模型与接力设置 · {cursorModelId || (duo ? 'Grok' : 'Cursor')}</summary>
+                <summary className="cursor-pointer py-1 text-xs">模型与接力设置 · {duo ? duoModel || 'Grok' : cursorModelId || 'Cursor'}</summary>
                 <input className="w-full rounded border p-2" value={relayModel}
                   aria-label="订阅模型 ID" placeholder={settings?.workshopEndpointId === 'chatgpt-subscription' && settings.workshopModel ? '沿用 Worker · ' + settings.workshopModel : '聊天中可用的订阅模型 ID'}
-                  onChange={e => setRelayModel(e.target.value)} />
+                  onChange={e => { setRelayModel(e.target.value); localStorage.setItem(RELAY_MODEL,e.target.value); }} />
                 {!duo && <input className="w-full rounded border p-2" type="password" autoComplete="off"
                   aria-label="接力 GitHub Token" placeholder="GitHub Token（需读取 PR）"
                   value={ghToken} onChange={e => setGhToken(e.target.value)} />}
                 <select className="w-full rounded border p-2" aria-label={duo ? "Grok 模型" : "Cursor 模型"}
-                  value={cursorModelId} disabled={runState === 'running'} onChange={e => setCursorModelId(e.target.value)}>
+                  value={duo ? duoModel : cursorModelId} disabled={runState === 'running'} onChange={e => { setCursorModelId(e.target.value); if (duo) localStorage.setItem(GROK_MODEL,e.target.value); }}>
                   <option value="">{duo ? '请选择 Grok 模型' : 'Cursor 默认模型'}</option>
+                  {duo && duoModel && !cursorModels.some(m => m.id === duoModel) && <option value={duoModel}>{duoModel}</option>}
                   {cursorModels.map(m => <option key={m.id} value={m.id}>{m.displayName || m.id}</option>)}
                 </select>
                 </details>
-                <BackgroundWorkshop key={mode} config={{
+                <BackgroundWorkshop key={mode} notificationRoom={notificationRoom} config={{
                   grok: duo,
                   repo: toGithubRepoUrl(repoInput)?.replace('https://github.com/', '') ?? '',
                   token: ghToken.trim(), key: normalizeCursorApiKey(cursorKey),
                   model: relayModel.trim() || (settings?.workshopEndpointId === 'chatgpt-subscription' ? settings.workshopModel : '') || '',
-                  cursorModel: cursorModelId,
-                }} ready={cursorReady && (duo ? !!ghConfig && cursorModelId.startsWith('grok-') : resolveCursorApiBase(cursorBase) === 'https://api.cursor.com')}
+                  cursorModel: duo ? duoModel : cursorModelId,
+                }} ready={duo ? savedDuo && duoModel.startsWith('grok-') : cursorReady && resolveCursorApiBase(cursorBase) === 'https://api.cursor.com'}
                   foreground={live || runState === 'running'} onBusy={setBackgroundBusy} />
                 {!duo && <><strong className="block text-xs">前台接力 · 请保持工房打开</strong>
                 <div ref={feed} role="log" aria-label="工房对话"

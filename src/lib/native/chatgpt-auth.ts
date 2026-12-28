@@ -40,6 +40,7 @@ export interface ChatGptAuthPlugin {
     redirectUri: string;
     host: string;
   }>;
+  addListener(eventName: 'workshopTap', listener: (event:{room:string}) => void): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'chatgptStream',
     listener: (event: ChatGptStreamEvent) => void,
