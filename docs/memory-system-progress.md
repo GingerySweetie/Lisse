@@ -46,7 +46,7 @@
 
 - `pnpm exec tsc -b`
 - `pnpm build`
-- `pnpm test:wisteria-memory`（34 项纯函数 + 14 项持久化/调度/工具/请求组装）
+- `pnpm test:wisteria-memory`（34 项纯函数 + 17 项持久化/调度/工具/请求组装）
 - `pnpm test:memory-keyword`
 - `pnpm test:chatgpt-subscription`
 - `pnpm test:claude-memory-import`
@@ -61,6 +61,8 @@
 浏览器：设置页记忆开关与记忆页筛选/手工添加/锁定确认已在 1280 与 390 宽度验证。
 
 二次审查修复：画像按当前会话可见来源重建；会话私有记录的写操作核对 conversationId 与实时开关；纠正/更新在写入前拒绝 tombstone 与秘密；耗尽重试的 stale running 任务标为 error。
+
+三次审查修复：派生注入排除遗忘、归档和已替换来源；group 范围必须有显式成员，私聊不能读写群事实；置信度衰减不再把低于下限的分数抬高，置顶记录不衰减。
 
 ## 未验证 / 限制
 

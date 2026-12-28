@@ -264,10 +264,14 @@ function correctMemoryTool(): Tool {
         return { corrected: false, error: 'protected' };
       }
       try {
+        const groupMemberIds = await groupMembersFor(ctx.conversationId);
         const newIdValue = await db.transaction('rw', db.memoryFacts, db.memoryTombstones, async () => {
           const current = await db.memoryFacts.get(id);
           if (!current) throw new Error('fact not found');
-          if (!factWritableByPersona(current, ctx.persona!.id, { conversationId: ctx.conversationId })) {
+          if (!factWritableByPersona(current, ctx.persona!.id, {
+            conversationId: ctx.conversationId,
+            groupMemberIds,
+          })) {
             throw new Error('fact not found');
           }
           if (current.locked || current.pinned || current.manuallyEdited || current.userConfirmed) {
@@ -421,11 +425,18 @@ async function getVisibleFact(
     factVisibleToPersona(fact, personaId, {
       shareUserFacts: !!settings.memoryShareUserFacts,
       conversationId,
+      groupMemberIds: await groupMembersFor(conversationId),
     })
   ) {
     return hydrateFact(fact);
   }
   return undefined;
+}
+
+async function groupMembersFor(conversationId?: string): Promise<string[]> {
+  if (!conversationId) return [];
+  const conv = await db.conversations.get(conversationId);
+  return conv?.personaIds ?? [];
 }
 
 async function requireMemoryWrite(ctx: ToolContext): Promise<string | null> {
@@ -442,7 +453,12 @@ async function getWritableFact(
 ): Promise<MemoryFact | undefined> {
   const fact = await db.memoryFacts.get(id);
   if (!fact || fact.archived || fact.forgotten) return undefined;
-  if (!factWritableByPersona(fact, personaId, { conversationId })) return undefined;
+  if (!factWritableByPersona(fact, personaId, {
+    conversationId,
+    groupMemberIds: await groupMembersFor(conversationId),
+  })) {
+    return undefined;
+  }
   return hydrateFact(fact);
 }
 

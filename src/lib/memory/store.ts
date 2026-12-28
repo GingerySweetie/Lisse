@@ -3,7 +3,7 @@ import type { MemoryFact, MemoryTombstone } from '../../types';
 import { newId } from '../id';
 import { classifyAgainstExisting } from './dedup';
 import { planEvolution, applyHistoricalPatch } from './evolve';
-import { hydrateFact, isProtected } from './model';
+import { hydrateFact, isProtected, isRetrievable } from './model';
 import { contentHash, normalizeMemoryText } from './normalize';
 
 let factCache: { personaKey: string; rows: MemoryFact[]; at: number } | null =
@@ -28,7 +28,7 @@ export async function loadVisibleFacts(
       .filter((f) => f.sharingScope === 'user' && f.personaId !== personaId)
       .toArray();
   }
-  const rows = [...own, ...shared].map(hydrateFact);
+  const rows = [...own, ...shared].map(hydrateFact).filter(isRetrievable);
   factCache = { personaKey: key, rows, at: Date.now() };
   return rows;
 }
@@ -181,6 +181,7 @@ export async function updateFactProtected(
   patch: Partial<MemoryFact>,
   opts: { actor: 'user' | 'tool' | 'background' },
 ): Promise<{ ok: boolean; error?: string }> {
+  const { looksLikeSecret } = await import('./secrets');
   const result = await db.transaction('rw', db.memoryFacts, db.memoryTombstones, async () => {
     const current = await db.memoryFacts.get(id);
     if (!current) return { ok: false, error: 'not found' };
@@ -189,7 +190,6 @@ export async function updateFactProtected(
       return { ok: false, error: 'protected' };
     }
     if (patch.text) {
-      const { looksLikeSecret } = await import('./secrets');
       if (looksLikeSecret(patch.text)) return { ok: false, error: 'secret rejected' };
       if (await hasTombstone(fact.personaId, patch.text)) {
         return { ok: false, error: 'tombstone' };

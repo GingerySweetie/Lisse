@@ -23,7 +23,7 @@ export function rebuildProfileClaims(
     if ((f.sharingScope ?? 'persona') === 'conversation' && !scope?.conversationId) {
       continue;
     }
-    if (!isCurrentState(f) && f.status !== 'historical') continue;
+    if (!isCurrentState(f)) continue;
     if (f.sensitivity === 'credential') continue;
     if (f.layer === 'episodic' || f.layer === 'recent') continue;
     const key = claimKey(f);

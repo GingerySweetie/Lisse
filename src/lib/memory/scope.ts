@@ -26,7 +26,7 @@ export function factVisibleToPersona(
   }
   if (scope === 'group') {
     const members = opts.groupMemberIds ?? [];
-    if (members.length === 0) return f.personaId === personaId;
+    if (members.length === 0) return false;
     return members.includes(personaId) && members.includes(f.personaId);
   }
   return f.personaId === personaId;
@@ -38,7 +38,7 @@ export function factVisibleToPersona(
 export function factWritableByPersona(
   fact: MemoryFact,
   personaId: string,
-  opts: { conversationId?: string } = {},
+  opts: { conversationId?: string; groupMemberIds?: string[] } = {},
 ): boolean {
   if (!personaId || !opts.conversationId) return false;
   const f = hydrateFact(fact);
@@ -46,6 +46,11 @@ export function factWritableByPersona(
   const scope = f.sharingScope ?? 'persona';
   if (scope === 'conversation') {
     return f.conversationId === opts.conversationId;
+  }
+  if (scope === 'group') {
+    const members = opts.groupMemberIds ?? [];
+    if (members.length === 0) return false;
+    return members.includes(personaId) && members.includes(f.personaId);
   }
   return true;
 }

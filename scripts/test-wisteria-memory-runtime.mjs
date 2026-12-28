@@ -9,10 +9,11 @@ import { db, saveSettings } from '../src/db/index.ts';
 import { afterChatTurn } from '../src/lib/memory/runtime.ts';
 import { extractAndStoreFacts } from '../src/lib/memory/extract.ts';
 import { buildMemoryTurnContext } from '../src/lib/memory/pipeline.ts';
-import { enqueueMemoryJob, pumpMemoryQueue, maintainOnce } from '../src/lib/memory/queue.ts';
+import { enqueueMemoryJob, pumpMemoryQueue, maintainOnce, isMemoryQueuePumping } from '../src/lib/memory/queue.ts';
 import { memoryTools } from '../src/lib/tools/memory.ts';
-import { forgetFact, applyTombstonesToFacts, refreshProfile } from '../src/lib/memory/ops.ts';
-import { insertNovelFacts } from '../src/lib/memory/store.ts';
+import { forgetFact, archiveFact, applyTombstonesToFacts, refreshProfile } from '../src/lib/memory/ops.ts';
+import { retrieveFacts } from '../src/lib/memory/retrieve.ts';
+import { insertNovelFacts, invalidateMemoryCache } from '../src/lib/memory/store.ts';
 import { newId } from '../src/lib/id.ts';
 import { sendMessage, streamAssistant } from '../src/lib/chat.ts';
 import { buildChatGptResponsesBody } from '../src/lib/chatgpt-subscription/request.ts';
@@ -36,7 +37,22 @@ const PERSONA_B = {
   updatedAt: 1,
 };
 
+async function settleMemoryWork() {
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const started = Date.now();
+  while (Date.now() - started < 1500) {
+    const jobs = await db.memoryJobs.toArray().catch(() => []);
+    const activeExtract = jobs.some(
+      (j) => j.kind === 'extract' && (j.status === 'pending' || j.status === 'running'),
+    );
+    if (!activeExtract && !isMemoryQueuePumping()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 async function resetDb() {
+  await settleMemoryWork();
+  invalidateMemoryCache();
   await db.delete();
   await db.open();
   await db.personas.bulkPut([PERSONA_A, PERSONA_B]);
@@ -532,4 +548,281 @@ test('runtime: exhausted stale running jobs become failed instead of pending', a
   const dead = await db.memoryJobs.get('dead1');
   assert.equal(dead.status, 'error');
   assert.match(dead.lastError ?? '', /exhausted|stale/);
+});
+
+async function captureApiRequest(conversationId, userText) {
+  const endpoint = {
+    id: 'ep1',
+    name: 'fake',
+    baseUrl: 'https://example.test/v1',
+    apiKey: 'fake-key',
+    format: 'openai',
+    chatModels: ['fake-model'],
+    embeddingModels: [],
+    authStyle: 'bearer',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  await db.endpoints.put(endpoint);
+  const captured = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    captured.push(JSON.parse(String(init?.body ?? '{}')));
+    const sse = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  try {
+    const conversation = await db.conversations.get(conversationId);
+    await sendMessage({
+      conversation,
+      endpoint,
+      model: 'fake-model',
+      userText,
+      persona: PERSONA_A,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  await settleMemoryWork();
+  return JSON.stringify(captured[0] ?? {});
+}
+
+async function captureSubscriptionRequest(conversationId, userText) {
+  const now = Date.now();
+  const userId = `u_sub_${now}`;
+  const assistantId = `a_sub_${now}`;
+  await db.messages.bulkPut([
+    {
+      id: userId,
+      conversationId,
+      parentId: null,
+      role: 'user',
+      content: userText,
+      status: 'done',
+      createdAt: now,
+    },
+    {
+      id: assistantId,
+      conversationId,
+      parentId: userId,
+      role: 'assistant',
+      content: '',
+      status: 'streaming',
+      createdAt: now + 1,
+    },
+  ]);
+  let subTurns = [];
+  await streamAssistant({
+    assistantMessageId: assistantId,
+    userMessageId: userId,
+    endpoint: {
+      id: 'ep1',
+      name: 'fake',
+      baseUrl: 'https://example.test/v1',
+      apiKey: 'fake-key',
+      format: 'openai',
+      chatModels: ['fake-model'],
+      embeddingModels: [],
+      authStyle: 'bearer',
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    model: 'gpt-test',
+    viaSubscription: true,
+    persona: PERSONA_A,
+    branch: [
+      {
+        id: userId,
+        conversationId,
+        parentId: null,
+        role: 'user',
+        content: userText,
+        status: 'done',
+        createdAt: now,
+      },
+    ],
+    captureTurns: (turns) => {
+      subTurns = turns;
+    },
+  });
+  return JSON.stringify(buildChatGptResponsesBody('gpt-test', subTurns));
+}
+
+test('runtime: forgotten archived or replaced entities stay out of people injection', async () => {
+  await resetDb();
+  await db.conversations.put({
+    id: 'conv_a',
+    title: 'A',
+    currentLeafId: null,
+    personaId: 'persona_a',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  await saveSettings({ memoryMaxInjectTokens: 4000 });
+  const base = {
+    personaId: 'persona_a',
+    conversationId: 'conv_a',
+    messageId: '',
+    category: 'relationship',
+    embedding: [],
+    embeddingModel: '',
+    layer: 'relational',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  await db.memoryFacts.bulkAdd([
+    { ...base, id: 'ent_live', text: '用户提到一位虚构同事。', entities: ['FAKE_PERSON_LIVE'] },
+    { ...base, id: 'ent_forget', text: '用户提到另一位虚构同事。', entities: ['FAKE_PERSON_239'] },
+    { ...base, id: 'ent_archive', text: '用户提到归档同事。', entities: ['FAKE_PERSON_ARCH'] },
+    { ...base, id: 'ent_replaced', text: '用户提到已替换同事。', entities: ['FAKE_PERSON_OLD'], status: 'superseded' },
+  ]);
+  const before = await buildMemoryTurnContext({
+    persona: PERSONA_A,
+    conversationId: 'conv_a',
+    query: '继续上次那个',
+    recentTurns: ['继续上次那个'],
+  });
+  assert.match(before.dynamicBlock, /相关人物/);
+  assert.equal(before.dynamicBlock.includes('FAKE_PERSON_239'), true);
+
+  await forgetFact('ent_forget', { actor: 'user' });
+  await archiveFact('ent_archive', true);
+  const after = await buildMemoryTurnContext({
+    persona: PERSONA_A,
+    conversationId: 'conv_a',
+    query: '继续上次那个',
+    recentTurns: ['继续上次那个'],
+  });
+  assert.equal(after.dynamicBlock.includes('FAKE_PERSON_239'), false);
+  assert.equal(after.dynamicBlock.includes('FAKE_PERSON_ARCH'), false);
+  assert.equal(after.dynamicBlock.includes('FAKE_PERSON_OLD'), false);
+  assert.equal(after.dynamicBlock.includes('FAKE_PERSON_LIVE'), true);
+
+  const apiBody = await captureApiRequest('conv_a', '继续上次那个');
+  const subBody = await captureSubscriptionRequest('conv_a', '继续上次那个');
+  assert.equal(apiBody.includes('FAKE_PERSON_239'), false);
+  assert.equal(subBody.includes('FAKE_PERSON_239'), false);
+  assert.equal(apiBody.includes('FAKE_PERSON_ARCH'), false);
+  assert.equal(subBody.includes('FAKE_PERSON_ARCH'), false);
+  assert.equal(apiBody.includes('FAKE_PERSON_OLD'), false);
+  assert.equal(subBody.includes('FAKE_PERSON_OLD'), false);
+  assert.equal(apiBody.includes('FAKE_PERSON_LIVE'), true);
+  assert.equal(subBody.includes('FAKE_PERSON_LIVE'), true);
+});
+
+test('runtime: group facts require explicit members for read and write', async () => {
+  await resetDb();
+  await db.conversations.bulkPut([
+    {
+      id: 'conv_group',
+      title: 'G',
+      currentLeafId: null,
+      personaId: 'persona_a',
+      personaIds: ['persona_a', 'persona_b'],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: 'conv_private',
+      title: 'P',
+      currentLeafId: null,
+      personaId: 'persona_a',
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ]);
+  await db.memoryFacts.add({
+    id: 'group1',
+    personaId: 'persona_a',
+    conversationId: 'conv_group',
+    messageId: '',
+    text: '群内虚构约定每周三开会。',
+    category: 'event',
+    embedding: [],
+    embeddingModel: '',
+    sharingScope: 'group',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+
+  const inGroup = await retrieveFacts('persona_a', '每周三开会', {
+    conversationId: 'conv_group',
+    force: true,
+    threshold: 0,
+  });
+  assert.equal(inGroup.some((r) => r.fact.id === 'group1'), true);
+  const groupTools = await memoryTools({ persona: PERSONA_A, conversationId: 'conv_group' });
+  const groupUpdate = groupTools.find((t) => t.def.name === 'update_memory');
+  const groupWrite = await groupUpdate.handler(
+    { id: 'group1', text: '群内虚构约定每周四开会。' },
+    { persona: PERSONA_A, conversationId: 'conv_group' },
+  );
+  assert.equal(groupWrite.updated, true);
+
+  const inPrivate = await retrieveFacts('persona_a', '每周四开会', {
+    conversationId: 'conv_private',
+    force: true,
+    threshold: 0,
+  });
+  assert.equal(inPrivate.some((r) => r.fact.id === 'group1'), false);
+  const privateCtx = await buildMemoryTurnContext({
+    persona: PERSONA_A,
+    conversationId: 'conv_private',
+    query: '我们上次约定了什么？',
+    recentTurns: ['我们上次约定了什么？'],
+  });
+  assert.equal(privateCtx.dynamicBlock.includes('每周四开会'), false);
+  const privateTools = await memoryTools({ persona: PERSONA_A, conversationId: 'conv_private' });
+  const privateUpdate = privateTools.find((t) => t.def.name === 'update_memory');
+  const privateWrite = await privateUpdate.handler(
+    { id: 'group1', text: '私聊里被改掉' },
+    { persona: PERSONA_A, conversationId: 'conv_private' },
+  );
+  assert.equal(privateWrite.updated, false);
+  const row = await db.memoryFacts.get('group1');
+  assert.equal(row.text, '群内虚构约定每周四开会。');
+});
+
+test('runtime: confidence decay never raises scores and skips pinned rows', async () => {
+  await resetDb();
+  const old = Date.now() - 200 * 24 * 3600 * 1000;
+  await db.memoryFacts.bulkAdd([
+    {
+      id: 'low1',
+      personaId: 'persona_a',
+      conversationId: 'conv_a',
+      messageId: '',
+      text: '用户喜欢虚构低置信茶。',
+      category: 'preference',
+      embedding: [],
+      embeddingModel: '',
+      layer: 'semantic',
+      confidence: 0.3,
+      createdAt: old,
+      updatedAt: old,
+    },
+    {
+      id: 'pin1',
+      personaId: 'persona_a',
+      conversationId: 'conv_a',
+      messageId: '',
+      text: '用户喜欢虚构置顶茶。',
+      category: 'preference',
+      embedding: [],
+      embeddingModel: '',
+      layer: 'semantic',
+      confidence: 0.7,
+      pinned: true,
+      createdAt: old,
+      updatedAt: old,
+    },
+  ]);
+  await maintainOnce();
+  const lowOnce = await db.memoryFacts.get('low1');
+  const pinOnce = await db.memoryFacts.get('pin1');
+  await maintainOnce();
+  const lowTwice = await db.memoryFacts.get('low1');
+  assert.equal(lowOnce.confidence, 0.3);
+  assert.equal(lowTwice.confidence, 0.3);
+  assert.equal(pinOnce.confidence, 0.7);
 });

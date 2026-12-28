@@ -53,8 +53,9 @@ export async function buildMemoryTurnContext(args: {
       groupMemberIds: conv?.personaIds ?? [],
     },
   ).map(hydrateFact);
+  const current = visible.filter((f) => isCurrentState(f));
 
-  const procedural = visible.filter((f) => f.layer === 'procedural' && isCurrentState(f));
+  const procedural = current.filter((f) => f.layer === 'procedural');
   const pinnedBlock = formatPinnedFactsBlock(pinned);
   const proceduralBlock = formatProceduralBlock(procedural);
 
@@ -78,12 +79,12 @@ export async function buildMemoryTurnContext(args: {
   retrieved = retrieved.filter((r) => keptLines.includes(r.fact.text));
 
   const { rebuildProfileClaims } = await import('./profile-local');
-  const profile = rebuildProfileClaims(args.persona.id, visible, undefined, {
+  const profile = rebuildProfileClaims(args.persona.id, current, undefined, {
     shareUserFacts: share,
     conversationId: args.conversationId,
     groupMemberIds: conv?.personaIds ?? [],
   });
-  const visibleIds = new Set(visible.map((f) => f.id));
+  const visibleIds = new Set(current.map((f) => f.id));
   const { sanitizeContinuity } = await import('./continuity-local');
   const continuityRows = (await db.memoryContinuity
     .where({ personaId: args.persona.id })
@@ -92,19 +93,19 @@ export async function buildMemoryTurnContext(args: {
     .filter((row): row is NonNullable<typeof row> => !!row);
   continuityRows.sort((a, b) => b.updatedAt - a.updatedAt);
 
-  const recent = visible
-    .filter((f) => f.layer === 'recent' && isCurrentState(f))
+  const recent = current
+    .filter((f) => f.layer === 'recent')
     .slice(0, 4)
     .map((f) => `- ${f.text}`)
     .join('\n');
-  const episodes = visible
-    .filter((f) => f.layer === 'episodic' && isCurrentState(f))
+  const episodes = current
+    .filter((f) => f.layer === 'episodic')
     .filter((f) => retrieved.some((r) => r.fact.id === f.id) || built.continuation)
     .slice(0, 4);
   const people = [
-    ...new Set(visible.flatMap((f) => f.entities ?? [])),
+    ...new Set(current.flatMap((f) => f.entities ?? [])),
   ].slice(0, 6);
-  const uncertain = visible.filter((f) => f.status === 'conflict' || f.status === 'pending').slice(0, 3);
+  const uncertain = current.filter((f) => f.status === 'conflict' || f.status === 'pending').slice(0, 3);
 
   const dynamic = formatDynamicMemoryBlock(
     {

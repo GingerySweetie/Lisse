@@ -154,6 +154,8 @@ test('D: conversation scope denies when conversationId is missing', () => {
 
 test('D: group scope requires explicit membership', () => {
   const row = fact({ text: '组内事实', personaId: 'persona_a', sharingScope: 'group' });
+  assert.equal(factVisibleToPersona(row, 'persona_a', {}), false);
+  assert.equal(factVisibleToPersona(row, 'persona_a', { groupMemberIds: [] }), false);
   assert.equal(factVisibleToPersona(row, 'persona_b', { shareUserFacts: true }), false);
   assert.equal(
     factVisibleToPersona(row, 'persona_b', { groupMemberIds: ['persona_a', 'persona_b'] }),

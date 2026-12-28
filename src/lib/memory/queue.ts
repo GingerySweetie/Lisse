@@ -12,6 +12,10 @@ const DECAY_WINDOW_MS = 180 * 24 * 3600 * 1000;
 let pumping = false;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
 
+export function isMemoryQueuePumping(): boolean {
+  return pumping;
+}
+
 export function bootstrapMemoryQueue(): void {
   if (loopTimer !== null) return;
   loopTimer = setTimeout(() => void loop(), 2500);
@@ -207,11 +211,12 @@ export async function maintainOnce(now = Date.now()): Promise<void> {
   const semantic = await db.memoryFacts.where('layer').equals('semantic').toArray();
   for (const raw of semantic) {
     const f = hydrateFact(raw);
-    if (f.locked || f.manuallyEdited || f.userConfirmed) continue;
+    if (f.locked || f.manuallyEdited || f.userConfirmed || f.pinned) continue;
     const anchor = f.lastDecayedAt ?? f.lastConfirmedAt ?? f.createdAt;
     if (now - anchor < DECAY_WINDOW_MS) continue;
-    const next = Math.max(0.45, (f.confidence ?? 0.7) - 0.05);
-    if (next === (f.confidence ?? 0.7) && f.lastDecayedAt) continue;
+    const current = f.confidence ?? 0.7;
+    const next = current <= 0.45 ? current : Math.max(0.45, current - 0.05);
+    if (next === current && f.lastDecayedAt) continue;
     await db.memoryFacts.update(f.id, {
       confidence: next,
       lastDecayedAt: now,
