@@ -1091,6 +1091,8 @@ export interface MemoryJob {
   nextRunAt: number;
   payload: Record<string, unknown>;
   lastError?: string;
+  claimToken?: string;
+  claimVersion?: number;
   createdAt: number;
   updatedAt: number;
 }

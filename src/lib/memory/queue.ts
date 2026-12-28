@@ -8,12 +8,31 @@ import { invalidateMemoryCache } from './store';
 
 const MAX_ATTEMPTS = 5;
 const RUNNING_LEASE_MS = 120_000;
+const LEASE_HEARTBEAT_MS = 30_000;
 const DECAY_WINDOW_MS = 180 * 24 * 3600 * 1000;
 let pumping = false;
 let loopTimer: ReturnType<typeof setTimeout> | null = null;
+let clockNow = () => Date.now();
+let extractRunner = extractAndStoreFacts;
+const activeClaims = new Map<string, string>();
+const heartbeatTimers = new Map<string, ReturnType<typeof setInterval>>();
 
 export function isMemoryQueuePumping(): boolean {
   return pumping;
+}
+
+export function setMemoryQueueClock(now: () => number): void {
+  clockNow = now;
+}
+
+export function resetMemoryQueueClock(): void {
+  clockNow = () => Date.now();
+}
+
+export function setMemoryQueueExtractRunner(
+  runner: typeof extractAndStoreFacts | null,
+): void {
+  extractRunner = runner ?? extractAndStoreFacts;
 }
 
 export function bootstrapMemoryQueue(): void {
@@ -50,7 +69,7 @@ export async function enqueueMemoryJob(
   if (existing && (existing.status === 'pending' || existing.status === 'running' || existing.status === 'done')) {
     return;
   }
-  const now = Date.now();
+  const now = clockNow();
   await db.memoryJobs.put({
     id: existing?.id ?? newId(),
     kind: job.kind,
@@ -68,30 +87,39 @@ export async function pumpMemoryQueue(): Promise<void> {
   if (pumping) return;
   pumping = true;
   try {
-    const settings = await getSettings();
-    if (!settings.memoryEnabled) return;
-    if (settings.memoryAutoMaintain === false) return;
-    await reclaimStaleRunning();
-    const now = Date.now();
-    const jobs = await db.memoryJobs
-      .where('status')
-      .anyOf(['pending', 'error'])
-      .toArray();
-    const due = jobs
-      .filter((j) => j.nextRunAt <= now && j.attempts < MAX_ATTEMPTS)
-      .sort((a, b) => a.nextRunAt - b.nextRunAt)
-      .slice(0, 4);
-    for (const job of due) {
-      await runJob(job);
-    }
-    await maintainOnce();
+    await pumpMemoryQueueUnlocked();
   } finally {
     pumping = false;
   }
 }
 
+/** Second page instance: IndexedDB claim/lease is the mutex, not the local pumping flag. */
+export async function pumpMemoryQueuePeer(): Promise<void> {
+  await pumpMemoryQueueUnlocked();
+}
+
+async function pumpMemoryQueueUnlocked(): Promise<void> {
+  const settings = await getSettings();
+  if (!settings.memoryEnabled) return;
+  if (settings.memoryAutoMaintain === false) return;
+  await reclaimStaleRunning();
+  const now = clockNow();
+  const jobs = await db.memoryJobs
+    .where('status')
+    .anyOf(['pending', 'error'])
+    .toArray();
+  const due = jobs
+    .filter((j) => j.nextRunAt <= now && j.attempts < MAX_ATTEMPTS)
+    .sort((a, b) => a.nextRunAt - b.nextRunAt)
+    .slice(0, 4);
+  for (const job of due) {
+    await runJob(job);
+  }
+  await maintainOnce();
+}
+
 async function reclaimStaleRunning(): Promise<void> {
-  const now = Date.now();
+  const now = clockNow();
   const running = await db.memoryJobs.where('status').equals('running').toArray();
   for (const job of running) {
     await db.transaction('rw', db.memoryJobs, async () => {
@@ -104,6 +132,7 @@ async function reclaimStaleRunning(): Promise<void> {
           lastError: 'exhausted retries after stale running crash',
           nextRunAt: now,
           updatedAt: now,
+          claimToken: '',
         });
         return;
       }
@@ -112,33 +141,94 @@ async function reclaimStaleRunning(): Promise<void> {
         nextRunAt: now,
         lastError: 'reclaimed stale running job',
         updatedAt: now,
+        claimToken: '',
       });
     });
   }
 }
 
-async function claimJob(job: MemoryJob): Promise<boolean> {
+async function claimJob(job: MemoryJob): Promise<{ token: string; version: number } | null> {
   return db.transaction('rw', db.memoryJobs, async () => {
     const current = await db.memoryJobs.get(job.id);
-    if (!current) return false;
-    if (current.status === 'running' && Date.now() - current.updatedAt < RUNNING_LEASE_MS) {
-      return false;
+    if (!current) return null;
+    const now = clockNow();
+    if (current.status === 'running' && now - current.updatedAt < RUNNING_LEASE_MS) {
+      return null;
     }
     if (current.status !== 'pending' && current.status !== 'error' && current.status !== 'running') {
-      return false;
+      return null;
     }
     if (current.attempts >= MAX_ATTEMPTS) {
       await db.memoryJobs.update(job.id, {
         status: 'error',
         lastError: current.lastError ?? 'exhausted retries',
-        updatedAt: Date.now(),
+        updatedAt: now,
+        claimToken: '',
       });
-      return false;
+      return null;
     }
+    const token = newId();
+    const version = (current.claimVersion ?? 0) + 1;
     await db.memoryJobs.update(job.id, {
       status: 'running',
       attempts: current.attempts + 1,
-      updatedAt: Date.now(),
+      updatedAt: now,
+      claimToken: token,
+      claimVersion: version,
+    });
+    return { token, version };
+  });
+}
+
+export async function renewActiveLeases(): Promise<void> {
+  const now = clockNow();
+  for (const [jobId, token] of activeClaims) {
+    await db.transaction('rw', db.memoryJobs, async () => {
+      const current = await db.memoryJobs.get(jobId);
+      if (!current || current.status !== 'running' || current.claimToken !== token) {
+        stopHeartbeat(jobId);
+        activeClaims.delete(jobId);
+        return;
+      }
+      await db.memoryJobs.update(jobId, { updatedAt: now });
+    });
+  }
+}
+
+export function abandonMemoryQueueClaimsForTests(): void {
+  for (const jobId of [...heartbeatTimers.keys()]) stopHeartbeat(jobId);
+  activeClaims.clear();
+}
+
+function startHeartbeat(jobId: string, token: string): void {
+  stopHeartbeat(jobId);
+  activeClaims.set(jobId, token);
+  const timer = setInterval(() => {
+    void renewActiveLeases();
+  }, LEASE_HEARTBEAT_MS);
+  heartbeatTimers.set(jobId, timer);
+}
+
+function stopHeartbeat(jobId: string): void {
+  const timer = heartbeatTimers.get(jobId);
+  if (timer) clearInterval(timer);
+  heartbeatTimers.delete(jobId);
+  activeClaims.delete(jobId);
+}
+
+async function finishClaimedJob(
+  jobId: string,
+  token: string,
+  patch: Partial<MemoryJob>,
+): Promise<boolean> {
+  return db.transaction('rw', db.memoryJobs, async () => {
+    const current = await db.memoryJobs.get(jobId);
+    if (!current || current.claimToken !== token || current.status !== 'running') {
+      return false;
+    }
+    await db.memoryJobs.update(jobId, {
+      ...patch,
+      updatedAt: clockNow(),
     });
     return true;
   });
@@ -147,13 +237,13 @@ async function claimJob(job: MemoryJob): Promise<boolean> {
 async function runJob(job: MemoryJob): Promise<void> {
   const claimed = await claimJob(job);
   if (!claimed) return;
+  startHeartbeat(job.id, claimed.token);
   try {
     const settings = await getSettings();
     if (!settings.memoryEnabled) {
-      await db.memoryJobs.update(job.id, {
+      await finishClaimedJob(job.id, claimed.token, {
         status: 'pending',
-        nextRunAt: Date.now() + 60_000,
-        updatedAt: Date.now(),
+        nextRunAt: clockNow() + 60_000,
       });
       return;
     }
@@ -168,7 +258,7 @@ async function runJob(job: MemoryJob): Promise<void> {
       if (!persona || !userMessage || !assistantMessage) {
         throw new Error('extract payload missing');
       }
-      const result = await extractAndStoreFacts({
+      const result = await extractRunner({
         persona,
         conversationId,
         userMessage,
@@ -181,21 +271,22 @@ async function runJob(job: MemoryJob): Promise<void> {
     } else if (job.kind === 'maintain') {
       await maintainOnce();
     }
-    await db.memoryJobs.update(job.id, { status: 'done', updatedAt: Date.now() });
+    await finishClaimedJob(job.id, claimed.token, { status: 'done', claimToken: claimed.token });
   } catch (err) {
     const current = await db.memoryJobs.get(job.id);
     const attempts = current?.attempts ?? job.attempts + 1;
     const delay = Math.min(30 * 60_000, 2000 * 2 ** attempts);
-    await db.memoryJobs.update(job.id, {
-      status: attempts >= MAX_ATTEMPTS ? 'error' : 'error',
+    await finishClaimedJob(job.id, claimed.token, {
+      status: 'error',
       lastError: err instanceof Error ? err.message : String(err),
-      nextRunAt: Date.now() + delay,
-      updatedAt: Date.now(),
+      nextRunAt: clockNow() + delay,
     });
+  } finally {
+    stopHeartbeat(job.id);
   }
 }
 
-export async function maintainOnce(now = Date.now()): Promise<void> {
+export async function maintainOnce(now = clockNow()): Promise<void> {
   await applyTombstonesToFacts();
   const recent = await db.memoryFacts.where('layer').equals('recent').toArray();
   for (const raw of recent) {

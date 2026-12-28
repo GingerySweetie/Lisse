@@ -9,7 +9,18 @@ import { db, saveSettings } from '../src/db/index.ts';
 import { afterChatTurn } from '../src/lib/memory/runtime.ts';
 import { extractAndStoreFacts } from '../src/lib/memory/extract.ts';
 import { buildMemoryTurnContext } from '../src/lib/memory/pipeline.ts';
-import { enqueueMemoryJob, pumpMemoryQueue, maintainOnce, isMemoryQueuePumping } from '../src/lib/memory/queue.ts';
+import {
+  enqueueMemoryJob,
+  pumpMemoryQueue,
+  pumpMemoryQueuePeer,
+  maintainOnce,
+  isMemoryQueuePumping,
+  setMemoryQueueClock,
+  resetMemoryQueueClock,
+  setMemoryQueueExtractRunner,
+  renewActiveLeases,
+  abandonMemoryQueueClaimsForTests,
+} from '../src/lib/memory/queue.ts';
 import { memoryTools } from '../src/lib/tools/memory.ts';
 import { forgetFact, archiveFact, applyTombstonesToFacts, refreshProfile } from '../src/lib/memory/ops.ts';
 import { retrieveFacts } from '../src/lib/memory/retrieve.ts';
@@ -52,6 +63,9 @@ async function settleMemoryWork() {
 
 async function resetDb() {
   await settleMemoryWork();
+  abandonMemoryQueueClaimsForTests();
+  resetMemoryQueueClock();
+  setMemoryQueueExtractRunner(null);
   invalidateMemoryCache();
   await db.delete();
   await db.open();
@@ -825,4 +839,138 @@ test('runtime: confidence decay never raises scores and skips pinned rows', asyn
   assert.equal(lowOnce.confidence, 0.3);
   assert.equal(lowTwice.confidence, 0.3);
   assert.equal(pinOnce.confidence, 0.7);
+});
+
+async function seedExtractJob(id = 'extract_slow') {
+  const user = msg({ id: `${id}_u`, role: 'user', content: '我喜欢桂花糕' });
+  const assistant = msg({ id: `${id}_a`, role: 'assistant', content: '好' });
+  await db.messages.bulkPut([user, assistant]);
+  await enqueueMemoryJob({
+    kind: 'extract',
+    idempotencyKey: `extract:${user.id}`,
+    payload: {
+      personaId: 'persona_a',
+      conversationId: 'conv_a',
+      userMessageId: user.id,
+      assistantMessageId: assistant.id,
+    },
+  });
+  return { user, assistant };
+}
+
+async function waitUntil(pred, label) {
+  const started = Date.now();
+  while (Date.now() - started < 2000) {
+    if (await pred()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timeout waiting for ${label}`);
+}
+
+test('runtime: slow extract keeps its lease so a peer pump does not reclaim it', async () => {
+  await resetDb();
+  let now = Date.now();
+  setMemoryQueueClock(() => now);
+  await seedExtractJob('slow');
+  let extractCalls = 0;
+  let release;
+  const blocked = new Promise((resolve) => {
+    release = resolve;
+  });
+  setMemoryQueueExtractRunner(async () => {
+    extractCalls += 1;
+    await blocked;
+    return { added: 0 };
+  });
+
+  const firstPump = pumpMemoryQueue();
+  await waitUntil(async () => {
+    const job = await db.memoryJobs.where('idempotencyKey').equals('extract:slow_u').first();
+    return job?.status === 'running';
+  }, 'first claim');
+
+  now += 121_000;
+  await renewActiveLeases();
+  await pumpMemoryQueuePeer();
+  const during = await db.memoryJobs.where('idempotencyKey').equals('extract:slow_u').first();
+  assert.equal(during.status, 'running');
+  assert.equal(during.attempts, 1);
+  assert.equal(extractCalls, 1);
+
+  release();
+  await firstPump;
+  const done = await db.memoryJobs.where('idempotencyKey').equals('extract:slow_u').first();
+  assert.equal(done.status, 'done');
+  assert.equal(extractCalls, 1);
+});
+
+test('runtime: crashed running extract is reclaimed after the lease expires', async () => {
+  await resetDb();
+  let now = Date.now();
+  setMemoryQueueClock(() => now);
+  await seedExtractJob('crash');
+  let extractCalls = 0;
+  let release;
+  const blocked = new Promise((resolve) => {
+    release = resolve;
+  });
+  setMemoryQueueExtractRunner(async () => {
+    extractCalls += 1;
+    if (extractCalls === 1) await blocked;
+    return { added: 0 };
+  });
+
+  const firstPump = pumpMemoryQueue();
+  await waitUntil(async () => {
+    const job = await db.memoryJobs.where('idempotencyKey').equals('extract:crash_u').first();
+    return job?.status === 'running';
+  }, 'crash claim');
+
+  abandonMemoryQueueClaimsForTests();
+  now += 121_000;
+  await pumpMemoryQueuePeer();
+  const recovered = await db.memoryJobs.where('idempotencyKey').equals('extract:crash_u').first();
+  assert.equal(recovered.status, 'done');
+  assert.equal(extractCalls, 2);
+
+  release();
+  await firstPump;
+});
+
+test('runtime: late finisher cannot overwrite a newer claim', async () => {
+  await resetDb();
+  let now = Date.now();
+  setMemoryQueueClock(() => now);
+  await seedExtractJob('late');
+  let extractCalls = 0;
+  let release;
+  const blocked = new Promise((resolve) => {
+    release = resolve;
+  });
+  setMemoryQueueExtractRunner(async () => {
+    extractCalls += 1;
+    if (extractCalls === 1) await blocked;
+    return { added: 0 };
+  });
+
+  const firstPump = pumpMemoryQueue();
+  await waitUntil(async () => {
+    const job = await db.memoryJobs.where('idempotencyKey').equals('extract:late_u').first();
+    return job?.status === 'running';
+  }, 'late claim');
+  const firstToken = (await db.memoryJobs.where('idempotencyKey').equals('extract:late_u').first()).claimToken;
+
+  abandonMemoryQueueClaimsForTests();
+  now += 121_000;
+  await pumpMemoryQueuePeer();
+  const afterPeer = await db.memoryJobs.where('idempotencyKey').equals('extract:late_u').first();
+  assert.equal(afterPeer.status, 'done');
+  assert.notEqual(afterPeer.claimToken, firstToken);
+
+  release();
+  await firstPump;
+  const finalJob = await db.memoryJobs.where('idempotencyKey').equals('extract:late_u').first();
+  assert.equal(finalJob.status, 'done');
+  assert.equal(finalJob.claimToken, afterPeer.claimToken);
+  assert.equal(finalJob.attempts, 2);
 });
