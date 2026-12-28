@@ -213,6 +213,8 @@ class WorkshopService : Service() {
         fun request(cursor: Boolean, path: String, body: JSONObject? = null, grok: Boolean = false): String {
             guard()
             val host = if (grok) "https://api.x.ai/v1" else if (cursor) "https://api.cursor.com/v1" else "https://api.github.com/repos/" + repo
+            val provider = if (grok) "Grok" else if (cursor) "Cursor" else "GitHub"
+            var stage = "连接"
             val conn = URL(host + path).openConnection() as HttpURLConnection
             try {
                 conn.instanceFollowRedirects = false
@@ -220,17 +222,22 @@ class WorkshopService : Service() {
                 conn.readTimeout = if (grok) 180000 else 45000
                 conn.useCaches = false
                 conn.setRequestProperty("Authorization","Bearer " + args.getString(if(cursor || grok) "key" else "token"))
-                conn.setRequestProperty("Accept","application/json")
+                conn.setRequestProperty("Accept",if (grok) "text/event-stream" else "application/json")
                 if (body != null) {
                     conn.requestMethod = "POST"
                     conn.doOutput = true
                     conn.setRequestProperty("Content-Type","application/json")
                     val bytes = body.toString().toByteArray()
                     conn.setFixedLengthStreamingMode(bytes.size)
+                    stage = "上传 " + bytes.size + "B"
                     conn.outputStream.use { it.write(bytes) }
                 }
+                stage = "等待响应头"
                 if (conn.responseCode !in 200..299) throw RelayError((if(grok) "Grok" else if(cursor) "Cursor" else "GitHub") + " HTTP " + conn.responseCode)
+                stage = "接收回复"
+                if (grok) update("phase","Grok 正在接收回复")
                 return conn.inputStream.bufferedReader().use { reader ->
+                    if (grok) return@use RelayReplies.stream(reader, ::guard)
                     val buf = CharArray(8192)
                     val out = StringBuilder()
                     while (true) {
@@ -241,6 +248,8 @@ class WorkshopService : Service() {
                     }
                     out.toString()
                 }
+            } catch (e: java.io.IOException) {
+                throw RelayError("$provider $stage 中断（${e.javaClass.simpleName}），未自动重发")
             } finally { conn.disconnect() }
         }
         fun ask(instructions: String, data: JSONObject): String {

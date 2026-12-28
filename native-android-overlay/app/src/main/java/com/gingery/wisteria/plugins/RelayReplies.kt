@@ -11,6 +11,62 @@ internal object RelayReplies {
     const val LIMIT = 128000
     const val TOOL = "workshop_reply"
 
+    // Buffer one action until both the finish reason and SSE terminator arrive.
+    fun stream(reader: java.io.BufferedReader, guard: () -> Unit): String {
+        val args = StringBuilder()
+        val content = StringBuilder()
+        var name = ""
+        var id = ""
+        var finish = ""
+        var usage: JSONObject? = null
+        var size = 0
+        var tool = false
+        fun invalid(): Nothing = throw RelayProblem("Grok 流格式异常，本轮未执行")
+        while (true) {
+            guard()
+            val line = reader.readLine() ?: throw RelayProblem("Grok 流提前断开，未应用本轮修改，未自动重发")
+            size += line.length + 1
+            if (size > 8000000) throw RelayProblem("Grok 流过大，本轮未执行")
+            if (!line.startsWith("data:")) continue
+            val data = line.substring(5).trim()
+            if (data == "[DONE]") break
+            val frame = try { JSONObject(data) } catch (_: org.json.JSONException) { invalid() }
+            if (frame.has("error") && !frame.isNull("error")) throw RelayProblem("Grok 流返回错误，本轮未执行")
+            frame.optJSONObject("usage")?.let { usage = it }
+            val choices = frame.optJSONArray("choices") ?: invalid()
+            if (choices.length() == 0) continue
+            val choice = choices.optJSONObject(0) ?: invalid()
+            if (choices.length() != 1 || choice.optInt("index",0) != 0 || finish.isNotEmpty()) invalid()
+            val delta = choice.optJSONObject("delta") ?: JSONObject()
+            if (!delta.isNull("refusal") && delta.optString("refusal").isNotBlank()) invalid()
+            if (!delta.isNull("content")) content.append(delta.optString("content"))
+            val calls = delta.optJSONArray("tool_calls")
+            if (calls != null && calls.length() > 0) {
+                val call = calls.optJSONObject(0) ?: invalid()
+                if (calls.length() != 1 || call.optInt("index",0) != 0) invalid()
+                tool = true
+                if (!call.isNull("id")) {
+                    val value = call.optString("id")
+                    if (id.isNotEmpty() && value != id) invalid()
+                    id = value
+                }
+                val fn = call.optJSONObject("function") ?: invalid()
+                if (!fn.isNull("name")) name += fn.optString("name")
+                if (!fn.isNull("arguments")) args.append(fn.optString("arguments"))
+            }
+            if (args.length + content.length > 2000000) invalid()
+            if (!choice.isNull("finish_reason")) finish = choice.optString("finish_reason")
+        }
+        if (finish.isBlank()) invalid()
+        val message = JSONObject().put("content",content.toString())
+        if (tool) {
+            val fn = JSONObject().put("name",name).put("arguments",args.toString())
+            message.put("tool_calls",JSONArray().put(JSONObject().put("function",fn)))
+        }
+        val choice = JSONObject().put("message",message).put("finish_reason",finish)
+        return JSONObject().put("choices",JSONArray().put(choice)).put("usage",usage).toString()
+    }
+
     // Data only. Never execute a model-selected function.
     fun grokTool(): JSONObject = JSONObject("""
 {
@@ -39,6 +95,7 @@ internal object RelayReplies {
             "ask_user"
           ]
         },
+        "continueWork": {"type":"boolean","description":"edit 后仍需自己继续工作时设为 true"},
         "message": {
           "type": "string"
         },
