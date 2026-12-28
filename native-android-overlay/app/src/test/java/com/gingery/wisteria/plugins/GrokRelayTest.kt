@@ -119,7 +119,7 @@ class GrokRelayTest {
         fun read(start:Int) = JSONObject().put("action","read").put("message","read")
             .put("read",JSONArray((start until start+4).map { "f$it.ts" })).toString()
         runRoom(read(1),read(5),pauseAfter=2)
-        runRoom(edit,pauseAfter=1)
+        runRoom(edit,pauseAfter=3)
         for (input in contexts) assertEquals(11,input.getJSONObject("files").length())
         assertEquals(12,room.getJSONArray("staged").length())
     }
