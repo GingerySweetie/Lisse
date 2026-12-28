@@ -50,6 +50,7 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy, n
   notificationRoom?: string;
   config: Omit<Launch,'task'>; ready:boolean; foreground:boolean; onBusy:(running:boolean)=>void;
 }) {
+  const [notificationsOff,setNotificationsOff] = useState(false);
   const [loaded,setLoaded] = useState(false);
   const [status,setStatus] = useState<Status>({});
   const [draft,setDraft] = useState('');
@@ -146,8 +147,9 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy, n
           try {
             const { LocalNotifications } = await import('@capacitor/local-notifications');
             const { display } = await LocalNotifications.checkPermissions();
-            if (display === 'prompt' || display === 'prompt-with-rationale') await LocalNotifications.requestPermissions();
-          } catch { /* Notifications are optional. */ }
+            const permission = display.startsWith('prompt') ? (await LocalNotifications.requestPermissions()).display : display;
+            setNotificationsOff(permission !== 'granted');
+          } catch { setNotificationsOff(true); }
         }
         await service.startWorkshop({...config,roomId:room,task:text});
       }
@@ -181,13 +183,15 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy, n
         <strong className="text-sm">Codex · {peer} · 我</strong>
         <span aria-live="polite">{hasRoom ? status.phase : status.running ? '运行中' : '等待任务'}</span>
       </div>
+      {notificationsOff && <p role="alert" className="text-amber-800">通知权限未开启或无法确认，可能收不到结果。请在系统设置中允许紫藤通知。</p>}
+      {config.grok && !status.running && !status.approved && <p className="text-ink-500">自动接力到复核通过，最长 3 小时。按实际调用消耗额度，可能产生额外费用。</p>}
       {hasRoom && status.running && status.requestStart && <p role="status" className="text-ink-600">
-        {status.processing} 本轮已等待 {Math.max(0,Math.floor((Date.now()-status.requestStart)/1000))} 秒 · 请求次数 Codex {status.codexCalls ?? 0}/4 · Grok {status.grokCalls ?? 0}/12
+        {status.processing} 本轮已等待 {Math.max(0,Math.floor((Date.now()-status.requestStart)/1000))} 秒 · 请求次数 Codex {status.codexCalls ?? 0} · Grok {status.grokCalls ?? 0}
       </p>}
-      {hasRoom && !status.running && status.phase?.includes('中断') && <p role="alert" className="text-amber-800">
+      {hasRoom && !status.running && /中断|未完成|达到上限/.test(status.phase ?? '') && <p role="alert" className="text-amber-800">
         已停止，保留 {status.staged?.length ?? 0} 个暂存文件。可直接继续，或点名并填写接手要求。
       </p>}
-      {config.grok && <details className="text-ink-500"><summary>后台运行与调用上限</summary>看到后台接力通知后可离开工房或锁屏。允许通知可收到结果提醒。每次启动最多 4 次 Codex、12 次 Grok 请求，最长 3 小时。项目保存在本机，重启后手动继续。复核通过后才能提交。</details>}
+      {config.grok && <details className="text-ink-500"><summary>后台运行与调用上限</summary>看到后台接力通知后可离开工房或锁屏。允许通知可收到结果提醒。连续 8 轮没有新文件或新修改时暂停。需要你决定、服务报错或达到 3 小时也会通知。项目保存在本机，重启后手动继续。复核通过后才能提交。</details>}
       {!config.grok && <p>Cursor 后台接力最多 3 轮、3 小时。记录仅在当前进程保留。</p>}
       {wrongRepo && <p role="alert">请先连接项目仓库 {status.repo}，再继续。</p>}
       {config.grok && !hasRoom && <p className="rounded-xl bg-white/60 p-3 text-sm leading-relaxed">写下目标，看到后台运行后就可以离开。需要你回复或复核完成时会通知你。</p>}
@@ -208,7 +212,7 @@ export default function BackgroundWorkshop({config, ready, foreground, onBusy, n
       </div>}
       {hasRoom && <details className="rounded-xl border border-slate-200 p-2">
         <summary>任务清单　{status.tasks?.filter(t=>t.status==='done').length ?? 0} / {status.tasks?.length ?? 0}　·　暂存 {status.staged?.length ?? 0} 个文件</summary>
-        <p className="mt-2">本次请求　Codex {status.codexCalls ?? 0}/4　Grok {status.grokCalls ?? 0}/12</p>
+        <p className="mt-2">本次请求　Codex {status.codexCalls ?? 0}　Grok {status.grokCalls ?? 0}</p>
         {status.tasks?.map((t,i)=><div key={i} className="mt-2 flex items-start gap-2">
           <span className="shrink-0">{({todo:'待办',doing:'进行中',done:'已完成'})[t.status]}</span>
           <span className="flex-1 break-words">{t.title}</span><strong>{t.owner}</strong>
