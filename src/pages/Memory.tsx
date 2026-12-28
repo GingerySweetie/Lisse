@@ -16,6 +16,9 @@ import {
   Trash2,
   Upload,
   X,
+  Lock,
+  Unlock,
+  Check,
 } from 'lucide-react';
 import { db, getSettings, saveSettings } from '../db';
 import { embed } from '../api/embedding';
@@ -27,8 +30,19 @@ import {
   importClaudeMemories,
   type ImportClaudeMemoriesResult,
 } from '../lib/memory/import-claude';
-import type { Conversation, FactCategory, MemoryFact, Persona } from '../types';
+import type { Conversation, FactCategory, MemoryFact, MemoryLayer, Persona } from '../types';
+import {
+  allowRewrite,
+  archiveFact,
+  confirmFact,
+  forgetFact,
+  setFactLocked,
+  setFactPinned,
+  userEditFact,
+} from '../lib/memory/ops';
+import { hydrateFact, layerForCategory } from '../lib/memory/model';
 import { newId } from '../lib/id';
+import { insertNovelFacts } from '../lib/memory/store';
 import { relativeTime } from '../lib/format';
 
 const CATEGORY_LABEL: Record<FactCategory, string> = {
@@ -71,6 +85,9 @@ export default function MemoryPage() {
 
   const [filter, setFilter] = useState('');
   const [showArchived, setShowArchived] = useState(false);
+  const [layerFilter, setLayerFilter] = useState<MemoryLayer | 'all' | 'conflict'>('all');
+  const [showDiag, setShowDiag] = useState(false);
+  const diagnostics = useLiveQuery(() => db.memoryDiagnostics.toArray(), [], []);
   const [creating, setCreating] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [importingClaude, setImportingClaude] = useState(false);
@@ -102,11 +119,16 @@ export default function MemoryPage() {
   const filtered = useMemo(() => {
     if (!facts) return [];
     let out = facts;
-    if (!showArchived) out = out.filter((f) => !f.archived);
+    if (!showArchived) out = out.filter((f) => !f.archived && !f.forgotten);
+    if (layerFilter === 'conflict') {
+      out = out.filter((f) => f.status === 'conflict' || f.status === 'pending');
+    } else if (layerFilter !== 'all') {
+      out = out.filter((f) => hydrateFact(f).layer === layerFilter);
+    }
     const q = filter.trim().toLowerCase();
     if (q) out = out.filter((f) => f.text.toLowerCase().includes(q));
     return out;
-  }, [facts, filter, showArchived]);
+  }, [facts, filter, showArchived, layerFilter]);
 
   const allFilteredIds = useMemo(() => filtered.map((f) => f.id), [filtered]);
   const allSelected =
@@ -125,7 +147,9 @@ export default function MemoryPage() {
   async function handleBulkDelete() {
     if (selected.size === 0) return;
     if (!confirm(`确定要删除选中的 ${selected.size} 条记忆？此操作不可撤销喵。`)) return;
-    await db.memoryFacts.bulkDelete([...selected]);
+    for (const id of selected) {
+      await forgetFact(id, { physical: true, actor: 'user' });
+    }
     setSelected(new Set());
   }
 
@@ -154,12 +178,9 @@ export default function MemoryPage() {
 
   async function handleBulkArchive(archived: boolean) {
     if (selected.size === 0) return;
-    const now = Date.now();
-    await db.transaction('rw', db.memoryFacts, async () => {
-      for (const id of selected) {
-        await db.memoryFacts.update(id, { archived, updatedAt: now });
-      }
-    });
+    for (const id of selected) {
+      await archiveFact(id, archived);
+    }
     setSelected(new Set());
   }
 
@@ -268,6 +289,51 @@ export default function MemoryPage() {
               显示归档
             </label>
           </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['all', '全部'],
+                ['semantic', '长期事实'],
+                ['recent', '近期状态'],
+                ['episodic', '经历'],
+                ['relational', '人物关系'],
+                ['procedural', '交流偏好'],
+                ['profile', '画像'],
+                ['archive', '归档层'],
+                ['conflict', '待确认'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setLayerFilter(id)}
+                className={`rounded-full px-2.5 py-1 text-xs ${
+                  layerFilter === id
+                    ? 'bg-lavender-200 text-ink-900'
+                    : 'bg-white/70 text-ink-500'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <details
+            className="rounded-xl border border-lavender-100 bg-white/50 p-3 text-xs text-ink-500"
+            open={showDiag}
+            onToggle={(e) => setShowDiag((e.target as HTMLDetailsElement).open)}
+          >
+            <summary className="cursor-pointer text-ink-700">记忆诊断（默认折叠）</summary>
+            <div className="mt-2 space-y-2 break-words">
+              {(diagnostics ?? []).slice(-3).map((d) => (
+                <pre key={d.id} className="whitespace-pre-wrap break-words">
+                  {JSON.stringify(d.payload, null, 2)}
+                </pre>
+              ))}
+              {(diagnostics ?? []).length === 0 && <p>还没有诊断记录。可在设置里打开。</p>}
+            </div>
+          </details>
 
           {/* Bulk-edit action bar */}
           {editMode && (
@@ -454,14 +520,20 @@ function FactCard({
   const [draft, setDraft] = useState(fact.text);
 
   async function togglePin() {
-    await db.memoryFacts.update(fact.id, { pinned: !fact.pinned, updatedAt: Date.now() });
+    await setFactPinned(fact.id, !fact.pinned);
   }
   async function toggleArchive() {
-    await db.memoryFacts.update(fact.id, { archived: !fact.archived, updatedAt: Date.now() });
+    await archiveFact(fact.id, !fact.archived);
   }
   async function handleDelete() {
-    if (!confirm('彻底删除这条记忆？')) return;
-    await db.memoryFacts.delete(fact.id);
+    if (!confirm('彻底删除这条记忆？删除后不会从旧聊天里自动恢复。')) return;
+    await forgetFact(fact.id, { physical: true, actor: 'user' });
+  }
+  async function toggleLock() {
+    await setFactLocked(fact.id, !fact.locked);
+  }
+  async function handleConfirm() {
+    await confirmFact(fact.id);
   }
   async function saveEdit() {
     const t = draft.trim();
@@ -478,9 +550,12 @@ function FactCard({
         } catch { /* keep old embedding */ }
       }
     }
-    await db.memoryFacts.update(fact.id, {
-      text: t, embedding, embeddingModel: fact.embeddingModel, updatedAt: Date.now(),
-    });
+    await userEditFact(fact.id, t);
+    if (embedding !== fact.embedding) {
+      await db.memoryFacts.update(fact.id, {
+        embedding, embeddingModel: fact.embeddingModel, updatedAt: Date.now(),
+      });
+    }
     setEditing(false);
   }
 
@@ -520,6 +595,12 @@ function FactCard({
             {fact.pinned && (
               <span className="rounded bg-lavender-200 px-1.5 py-0.5 text-xs text-sky-500">已置顶</span>
             )}
+            {fact.locked && (
+              <span className="rounded bg-lavender-100 px-1.5 py-0.5 text-xs text-lavender-600">已锁定</span>
+            )}
+            {fact.userConfirmed && (
+              <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs text-sky-600">已确认</span>
+            )}
             {fact.archived && (
               <span className="rounded bg-ink-100 px-1.5 py-0.5 text-xs text-ink-500">已归档</span>
             )}
@@ -535,7 +616,7 @@ function FactCard({
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
-            <p className="text-sm text-ink-900">{fact.text}</p>
+            <p className="break-words text-sm text-ink-900">{fact.text}</p>
           )}
         </div>
 
@@ -563,6 +644,16 @@ function FactCard({
                   className="rounded-lg p-1.5 text-ink-500 transition hover:bg-lavender-50"
                   aria-label={fact.pinned ? '取消置顶' : '置顶'}>
                   {fact.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                </button>
+                <button type="button" onClick={toggleLock}
+                  className="rounded-lg p-1.5 text-ink-500 transition hover:bg-lavender-50"
+                  aria-label={fact.locked ? '解除锁定' : '锁定'}>
+                  {fact.locked ? <Unlock size={14} /> : <Lock size={14} />}
+                </button>
+                <button type="button" onClick={handleConfirm}
+                  className="rounded-lg p-1.5 text-ink-500 transition hover:bg-lavender-50"
+                  aria-label="确认">
+                  <Check size={14} />
                 </button>
                 <button type="button" onClick={toggleArchive}
                   className="rounded-lg p-1.5 text-ink-500 transition hover:bg-lavender-50"
@@ -609,10 +700,14 @@ function ManualAddDialog({ personaId, onClose }: { personaId: string; onClose: (
         }
       }
       const now = Date.now();
-      await db.memoryFacts.add({
+      await allowRewrite(personaId, t);
+      await insertNovelFacts([{
         id: newId(), personaId, conversationId: '', messageId: '',
-        text: t, category, embedding, embeddingModel, pinned: true, createdAt: now, updatedAt: now,
-      });
+        text: t, category, embedding, embeddingModel, pinned: true,
+        manuallyEdited: true, userConfirmed: true, locked: false,
+        layer: layerForCategory(category), sourceType: 'manual',
+        status: 'active', createdAt: now, updatedAt: now,
+      }], { allowRewrite: true });
       const settingsCheck = await getSettings();
       if (!settingsCheck.defaultPersonaId) await saveSettings({ defaultPersonaId: personaId });
       onClose();

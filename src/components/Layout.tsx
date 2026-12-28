@@ -10,6 +10,7 @@ import { bootstrapBehavior, recordVisibilityChange } from '../lib/behavior';
 import { bootstrapDiary } from '../lib/diary';
 import { bootstrapWeeklyDiary } from '../lib/weekly-diary';
 import { bootstrapConversationBackup } from '../lib/conversation-backup';
+import { bootstrapMemoryQueue } from '../lib/memory';
 import { bootstrapProactiveNudge } from '../lib/proactive-nudge';
 import { bootstrapTravelDaemon } from '../lib/travel';
 import { syncPageBars } from '../lib/page-bars';
@@ -55,6 +56,7 @@ export default function Layout() {
     bootstrapDiary();
     bootstrapWeeklyDiary();
     bootstrapConversationBackup();
+    bootstrapMemoryQueue();
     function onVis() {
       recordVisibilityChange();
     }

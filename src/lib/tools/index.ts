@@ -12,7 +12,8 @@ import { mcpTools } from '../mcp/tools';
  * the model emits a tool_use). Adapters in src/api/{openai,anthropic}
  * translate the ToolDef shape to each provider's format.
  *
- * Built-ins: memory (remember / recall / update_memory / forget_memory),
+ * Built-ins: memory (remember / recall / update_memory / forget_memory /
+ *            correct_memory / search_memory / link_memory / archive_memory),
  *            music (play / search / history),
  *            documents (parse_document),
  *            toy (control_toy — when 玩具 is started in chat settings).

@@ -16,7 +16,13 @@ import type {
   HealthComment,
   HealthDailySnapshot,
   McpServer,
+  MemoryContinuity,
+  MemoryDiagnostic,
+  MemoryEntity,
   MemoryFact,
+  MemoryJob,
+  MemoryProfile,
+  MemoryTombstone,
   Message,
   Persona,
   PeriodEntry,
@@ -46,6 +52,12 @@ class LisseDB extends Dexie {
   messages!: EntityTable<Message, 'id'>;
   personas!: EntityTable<Persona, 'id'>;
   memoryFacts!: EntityTable<MemoryFact, 'id'>;
+  memoryTombstones!: EntityTable<MemoryTombstone, 'id'>;
+  memoryEntities!: EntityTable<MemoryEntity, 'id'>;
+  memoryJobs!: EntityTable<MemoryJob, 'id'>;
+  memoryContinuity!: EntityTable<MemoryContinuity, 'id'>;
+  memoryProfiles!: EntityTable<MemoryProfile, 'id'>;
+  memoryDiagnostics!: EntityTable<MemoryDiagnostic, 'id'>;
   writingStyles!: EntityTable<WritingStyle, 'id'>;
   books!: EntityTable<Book, 'id'>;
   pdfFiles!: EntityTable<{ bookId: string; file: Blob }, 'bookId'>;
@@ -567,6 +579,19 @@ class LisseDB extends Dexie {
       bookAnnotations: 'id, bookId, position, createdAt, [bookId+position]',
     });
 
+    // v28: Wisteria long-term memory. Additive only — existing memoryFacts
+    // rows stay readable; new optional fields hydrate at read time.
+    this.version(28).stores({
+      memoryFacts:
+        'id, personaId, conversationId, messageId, category, createdAt, status, layer, extractKey, [personaId+archived], [personaId+status], [personaId+layer]',
+      memoryTombstones: 'id, personaId, contentHash, createdAt, [personaId+contentHash]',
+      memoryEntities: 'id, personaId, type, name, updatedAt, [personaId+type]',
+      memoryJobs: 'id, kind, status, nextRunAt, idempotencyKey, createdAt',
+      memoryContinuity: 'id, conversationId, personaId, updatedAt',
+      memoryProfiles: 'id, personaId, updatedAt',
+      memoryDiagnostics: 'id, conversationId, personaId, createdAt',
+    });
+
     this.on('populate', async (tx) => {
       const personas = tx.table('personas');
       const styles = tx.table('writingStyles');
@@ -764,6 +789,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   extractorModel: null,
   retrievalTopK: 4,
   retrievalThreshold: 0.5,
+  memoryBudgetMode: 'balanced',
+  memoryAutoMaintain: true,
+  memoryShareUserFacts: false,
+  memoryDiagnosticsEnabled: false,
   /** Cap history so 5h+ cold starts (past 1h cache TTL) don't re-bill a novel. */
   maxHistoryTurns: 50,
   /** Drop pre-midnight messages; continuity via persona + memory + diary. */

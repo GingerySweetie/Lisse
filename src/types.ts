@@ -270,6 +270,16 @@ export interface AppSettings {
   extractorModel: string | null;
   /** Top-K facts to retrieve and inject per turn. */
   retrievalTopK: number;
+  /** light / balanced / deep injection budget. Default balanced. */
+  memoryBudgetMode?: 'light' | 'balanced' | 'deep';
+  /** Hard cap on injected memory tokens. 0 / undefined = mode default. */
+  memoryMaxInjectTokens?: number;
+  /** Background maintenance (local only unless extractor already configured). */
+  memoryAutoMaintain?: boolean;
+  /** Allow user-global facts to be recalled by every persona. Default false. */
+  memoryShareUserFacts?: boolean;
+  /** Persist last-turn retrieval diagnostics locally. Default false. */
+  memoryDiagnosticsEnabled?: boolean;
   /** Minimum cosine similarity to include a retrieved fact. */
   retrievalThreshold: number;
   /** Maximum recent message pairs to send each turn (null = unlimited).
@@ -919,6 +929,73 @@ export type FactCategory =
   | 'context'
   | 'other';
 
+export type MemoryLayer =
+  | 'recent'
+  | 'semantic'
+  | 'episodic'
+  | 'profile'
+  | 'relational'
+  | 'procedural'
+  | 'archive';
+
+export type MemoryStatus =
+  | 'active'
+  | 'historical'
+  | 'pending'
+  | 'superseded'
+  | 'archived'
+  | 'forgotten'
+  | 'conflict';
+
+export type MemorySourceType =
+  | 'user'
+  | 'manual'
+  | 'tool'
+  | 'extract'
+  | 'diary'
+  | 'weekly'
+  | 'import'
+  | 'backfill'
+  | 'inferred';
+
+export type MemorySensitivity =
+  | 'normal'
+  | 'health'
+  | 'finance'
+  | 'location'
+  | 'identity'
+  | 'intimate'
+  | 'credential';
+
+export type MemorySharingScope =
+  | 'conversation'
+  | 'persona'
+  | 'user'
+  | 'group'
+  | 'private';
+
+export type MemoryEventStatus =
+  | 'planned'
+  | 'ongoing'
+  | 'waiting'
+  | 'done'
+  | 'cancelled'
+  | 'changed'
+  | 'unknown';
+
+export type MemoryEntityType =
+  | 'person'
+  | 'persona'
+  | 'project'
+  | 'place'
+  | 'org'
+  | 'item'
+  | 'work'
+  | 'interest'
+  | 'event'
+  | 'concept'
+  | 'custom';
+
 export interface MemoryFact {
   id: string;
   /** Memory pool: facts are scoped per persona so 理理酱 and Rhema酱 don't bleed. */
@@ -940,6 +1017,122 @@ export interface MemoryFact {
   archived?: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Logical memory layer. Missing on legacy rows → treated as semantic. */
+  layer?: MemoryLayer;
+  type?: string;
+  subject?: string;
+  predicate?: string;
+  object?: string;
+  content?: string;
+  normalizedContent?: string;
+  summary?: string;
+  keywords?: string[];
+  aliases?: string[];
+  entities?: string[];
+  relatedMemoryIds?: string[];
+  sourceMessageIds?: string[];
+  sourceConversationId?: string;
+  sourcePersonaId?: string;
+  sourceType?: MemorySourceType;
+  evidence?: string;
+  confidence?: number;
+  importance?: number;
+  sensitivity?: MemorySensitivity;
+  occurredAt?: number;
+  validFrom?: number;
+  validUntil?: number;
+  lastAccessedAt?: number;
+  lastConfirmedAt?: number;
+  accessCount?: number;
+  confirmationCount?: number;
+  status?: MemoryStatus;
+  version?: number;
+  supersedes?: string;
+  supersededBy?: string;
+  contradictionGroup?: string;
+  locked?: boolean;
+  manuallyEdited?: boolean;
+  userConfirmed?: boolean;
+  sharingScope?: MemorySharingScope;
+  embeddingVersion?: string;
+  eventStatus?: MemoryEventStatus;
+  forgotten?: boolean;
+  extractKey?: string;
+  /** Last time confidence was decayed; used to keep maintenance idempotent. */
+  lastDecayedAt?: number;
+}
+
+/** Minimal forget-suppression record. Does not store the original sensitive text. */
+export interface MemoryTombstone {
+  id: string;
+  personaId: string;
+  contentHash: string;
+  createdAt: number;
+  reason: 'forget' | 'delete' | 'archive';
+}
+
+export interface MemoryEntity {
+  id: string;
+  personaId: string;
+  type: MemoryEntityType;
+  name: string;
+  aliases: string[];
+  sharingScope?: MemorySharingScope;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemoryJob {
+  id: string;
+  kind: 'extract' | 'maintain' | 'embed' | 'profile' | 'migrate' | 'continuity';
+  idempotencyKey: string;
+  status: 'pending' | 'running' | 'done' | 'error';
+  attempts: number;
+  nextRunAt: number;
+  payload: Record<string, unknown>;
+  lastError?: string;
+  claimToken?: string;
+  claimVersion?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemoryContinuity {
+  id: string;
+  conversationId: string;
+  personaId: string;
+  topic: string;
+  progress: string;
+  unfinished: string[];
+  conclusions: string[];
+  activeEntities: string[];
+  openQuestions: string[];
+  lastIntent: string;
+  updatedAt: number;
+}
+
+export interface MemoryProfileClaim {
+  key: string;
+  value: string;
+  confidence: number;
+  sourceFactIds: string[];
+  status: 'confirmed' | 'repeated' | 'tentative' | 'inferred' | 'expired' | 'corrected';
+  domain?: string;
+}
+
+export interface MemoryProfile {
+  id: string;
+  personaId: string;
+  claims: MemoryProfileClaim[];
+  updatedAt: number;
+}
+
+export interface MemoryDiagnostic {
+  id: string;
+  conversationId: string;
+  personaId: string;
+  createdAt: number;
+  payload: Record<string, unknown>;
 }
 
 /** One completed (or in-flight) travel-daemon trip. */

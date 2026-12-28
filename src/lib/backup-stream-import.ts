@@ -57,6 +57,11 @@ const BACKUP_TABLE_KEYS = [
   'travelHeldPushes',
   'diaryEntries',
   'weeklyDiaryEntries',
+  'memoryTombstones',
+  'memoryEntities',
+  'memoryJobs',
+  'memoryContinuity',
+  'memoryProfiles',
 ] as const;
 
 type BackupTableKey = (typeof BACKUP_TABLE_KEYS)[number];
@@ -91,6 +96,11 @@ const RESULT_FIELD: Record<BackupTableKey, keyof ImportBackupResult> = {
   travelHeldPushes: 'travelHeldPushesAdded',
   diaryEntries: 'diaryEntriesAdded',
   weeklyDiaryEntries: 'weeklyDiaryEntriesAdded',
+  memoryTombstones: 'memoryTombstonesAdded',
+  memoryEntities: 'memoryEntitiesAdded',
+  memoryJobs: 'memoryJobsAdded',
+  memoryContinuity: 'memoryContinuityAdded',
+  memoryProfiles: 'memoryProfilesAdded',
 };
 
 function emptyResult(): ImportBackupResult {
@@ -122,6 +132,11 @@ function emptyResult(): ImportBackupResult {
     travelHeldPushesAdded: 0,
     diaryEntriesAdded: 0,
     weeklyDiaryEntriesAdded: 0,
+    memoryTombstonesAdded: 0,
+    memoryEntitiesAdded: 0,
+    memoryJobsAdded: 0,
+    memoryContinuityAdded: 0,
+    memoryProfilesAdded: 0,
     settingsApplied: false,
   };
 }
@@ -371,7 +386,7 @@ export async function importBackupStream(
       if (marker !== 'backup') {
         throw new Error('不是 Lisse 的备份文件');
       }
-      if (version != null && version !== 4 && version !== 5) {
+      if (version != null && version !== 4 && version !== 5 && version !== 6) {
         throw new Error(`不支持的备份版本：${version}`);
       }
 
@@ -402,6 +417,12 @@ export async function importBackupStream(
       // Heal orphan currentLeafId / activeChildId after upsert+prune.
       report('校验对话完整性…');
       await repairConversationLeaves();
+      try {
+        const { applyTombstonesToFacts } = await import('./memory/ops');
+        await applyTombstonesToFacts();
+      } catch {
+        // non-fatal
+      }
     } catch (err) {
       // Preserve SAF grant if anything above disturbed kv (legacy path / races).
       if (preservedFolder) {
