@@ -5,6 +5,8 @@ import { ChevronLeft, Pencil, Plus, Trash2 } from 'lucide-react';
 import { db } from '../db';
 import type { Persona } from '../types';
 import { newId } from '../lib/id';
+import { withSkillIds } from '../lib/skills';
+import SkillEditor from '../components/SkillEditor';
 
 const COLORS = [
   '#B8A3CC',
@@ -173,6 +175,7 @@ function PersonaEditor({
   const [name, setName] = useState(persona?.name ?? '');
   const [avatar, setAvatar] = useState(persona?.avatar ?? '✨');
   const [color, setColor] = useState(persona?.color ?? COLORS[0]);
+  const [skills, setSkills] = useState(() => withSkillIds(persona?.skills));
   const [systemPrompt, setSystemPrompt] = useState(persona?.systemPrompt ?? '');
   const [notes, setNotes] = useState(persona?.notes ?? '');
   const [styleChoice, setStyleChoice] = useState(() => initialStyleChoice(persona));
@@ -188,7 +191,21 @@ function PersonaEditor({
       return;
     }
     const now = Date.now();
+    const cleanedSkills = skills.map((s) => ({
+      ...s,
+      name: s.name.trim(),
+      keywords: s.keywords,
+      markdown: s.markdown,
+      priority: Math.min(10, Math.max(0, Number(s.priority) || 0)),
+      enabled: !!s.enabled,
+    }));
+    const names = cleanedSkills.map(s => s.name.normalize('NFKC').toLowerCase());
+    if (cleanedSkills.some(s => !s.name || !s.markdown.trim()) || new Set(names).size !== names.length) {
+      alert('请填写每项 Skill 的名称和正文，名称不能重复');
+      return;
+    }
     await db.personas.put({
+      skills: cleanedSkills,
       id: persona?.id ?? newId(),
       name: name.trim(),
       avatar: avatar.trim().slice(0, 2) || '✨',
@@ -272,6 +289,8 @@ function PersonaEditor({
               ))}
             </select>
           </label>
+
+          <SkillEditor items={skills} change={setSkills} />
 
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-ink-500">

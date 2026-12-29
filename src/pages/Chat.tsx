@@ -1111,6 +1111,12 @@ function ChatContent({ conversation, globalRipple }: {
                     : m;
                 return (
                   <li key={m.id} data-mid={m.id}>
+                    {m.role === 'assistant' && !!m.appliedSkills?.length && (
+                      <details className="mx-3 my-1 break-words text-xs text-ink-500">
+                        <summary className="cursor-pointer">已载入 Skills · {m.appliedSkills.length}</summary>
+                        {m.appliedSkills.map((name, skillIdx) => <div key={`${m.id}-${skillIdx}`}>{name}</div>)}
+                      </details>
+                    )}
                     <MessageBubble
                       message={msgForBubble}
                       accentColor={conversation?.accentColor ?? null}

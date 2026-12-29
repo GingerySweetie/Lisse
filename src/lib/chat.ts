@@ -52,6 +52,7 @@ import {
 } from './chatgpt-subscription/source';
 import { subscriptionAttachmentError } from './chatgpt-subscription/attachments';
 import { runSubscriptionToolLoop } from './chatgpt-subscription/tool-loop';
+import { selectSkills } from './skills';
 import { subscriptionMemoryTools } from './chatgpt-subscription/memory-tools';
 import { streamChatGptResponses } from '../api/chatgpt-responses';
 
@@ -172,6 +173,8 @@ export interface SendOptions {
    */
   knownBranch?: Message[];
   signal?: AbortSignal;
+  /** Test hook: inspect the turns that will be sent on this path. */
+  captureTurns?: (turns: ChatTurn[]) => void;
 }
 
 export interface SendResult {
@@ -197,6 +200,7 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     onThinking,
     knownBranch,
     signal,
+    captureTurns,
   } = opts;
   const now = Date.now();
   const isNudge = userText.trimStart().startsWith('[nudge]');
@@ -304,6 +308,7 @@ export async function sendMessage(opts: SendOptions): Promise<SendResult> {
     onDelta,
     onThinking,
     signal,
+    captureTurns,
   });
 
   const final = await db.messages.get(assistantMessage.id);
@@ -384,6 +389,7 @@ export async function editUserMessage(opts: {
   onDelta?: (delta: string, assistantMessageId: string) => void;
   onThinking?: (delta: string, assistantMessageId: string) => void;
   signal?: AbortSignal;
+  captureTurns?: (turns: ChatTurn[]) => void;
 }): Promise<{ newUser: Message; newAssistant: Message }> {
   const {
     conversation,
@@ -397,6 +403,7 @@ export async function editUserMessage(opts: {
     onDelta,
     onThinking,
     signal,
+    captureTurns,
   } = opts;
   if (message.role !== 'user') {
     throw new Error('editUserMessage: must be called on a user message');
@@ -476,6 +483,7 @@ export async function editUserMessage(opts: {
     onDelta,
     onThinking,
     signal,
+    captureTurns,
   });
 
   const finalAssistant = await db.messages.get(newAssistant.id);
@@ -485,7 +493,7 @@ export async function editUserMessage(opts: {
     userMessage: newUser,
     assistantMessage: finalAssistant ?? newAssistant,
   });
-  return { newUser, newAssistant };
+  return { newUser, newAssistant: finalAssistant ?? newAssistant };
 }
 
 /**
@@ -503,6 +511,7 @@ export async function regenerateAssistant(opts: {
   onDelta?: (delta: string, assistantMessageId: string) => void;
   onThinking?: (delta: string, assistantMessageId: string) => void;
   signal?: AbortSignal;
+  captureTurns?: (turns: ChatTurn[]) => void;
 }): Promise<Message> {
   const {
     conversation,
@@ -515,6 +524,7 @@ export async function regenerateAssistant(opts: {
     onDelta,
     onThinking,
     signal,
+    captureTurns,
   } = opts;
   if (message.role !== 'assistant') {
     throw new Error('regenerateAssistant: must be called on an assistant message');
@@ -566,6 +576,7 @@ export async function regenerateAssistant(opts: {
     onDelta,
     onThinking,
     signal,
+    captureTurns,
   });
 
   const userParent = prefix.find((m) => m.id === message.parentId);
@@ -578,7 +589,7 @@ export async function regenerateAssistant(opts: {
       assistantMessage: finalAssistant ?? newAssistant,
     });
   }
-  return newAssistant;
+  return finalAssistant ?? newAssistant;
 }
 
 /**
@@ -847,6 +858,13 @@ export async function streamAssistant(args: {
 
   // ─── Collect volatile context (injected after BP4, not in system) ───
   const volatileParts: string[] = [];
+  const selectedSkills = selectSkills(
+    branch[branch.length - 1]?.role === 'user' ? persona?.skills : undefined,
+    lastUserText,
+    branch.filter(m => m.role === 'user' && m.id !== lastUser?.id)
+      .slice(-2).map(m => m.content),
+  );
+  if (selectedSkills.block) volatileParts.push(selectedSkills.block);
   if (bookBlock) volatileParts.push(bookBlock);
   if (memoryBlock) volatileParts.push(memoryBlock);
   // Health is volatile (steps change) — only inject when the user asks,
@@ -1095,6 +1113,7 @@ export async function streamAssistant(args: {
 
   await db.messages.update(assistantMessageId, {
     content: cleanText,
+    appliedSkills: selectedSkills.used.length ? selectedSkills.used : undefined,
     artifacts: artifacts.length > 0 ? artifacts : undefined,
     choices: choices.length > 0 ? choices : undefined,
     thinking: result.thinking || undefined,

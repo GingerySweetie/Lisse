@@ -113,6 +113,7 @@ export interface SavedArtifact {
 }
 
 export interface Message {
+  appliedSkills?: string[];
   id: string;
   conversationId: string;
   /** parent message id; null for root. Enables ChatGPT-style branch tree. */
@@ -468,6 +469,7 @@ export interface TravelDaemonSettings {
 }
 
 export interface Persona {
+  skills?: import('./lib/skills').PersonaSkill[];
   id: string;
   name: string;
   /** Short tag/avatar character (emoji or 1-2 letters). */
