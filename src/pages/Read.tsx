@@ -1,4 +1,4 @@
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import PdfReader from '../components/PdfReader';
 import DictionaryReader from '../components/DictionaryReader';
@@ -7,6 +7,7 @@ import { db } from '../db';
 
 export default function ReadPage() {
   const { bookId } = useParams();
+  const [params] = useSearchParams();
   const book = useLiveQuery(
     () => (bookId ? db.books.get(bookId) : undefined),
     [bookId],
@@ -20,9 +21,15 @@ export default function ReadPage() {
     );
   }
 
-  if (book.format === 'pdf') return <PdfReader key={book.id} book={book} />;
-  if (book.format === 'dict') {
-    return <DictionaryReader key={book.id} book={book} />;
+  const widgetPos = params.get('from') === 'widget' ? Number(params.get('pos')) : NaN;
+  const opened =
+    Number.isFinite(widgetPos) && widgetPos >= 0
+      ? { ...book, lastPosition: widgetPos }
+      : book;
+
+  if (opened.format === 'pdf') return <PdfReader key={opened.id} book={opened} />;
+  if (opened.format === 'dict') {
+    return <DictionaryReader key={opened.id} book={opened} />;
   }
-  return <TextReader key={book.id} book={book} />;
+  return <TextReader key={opened.id} book={opened} />;
 }

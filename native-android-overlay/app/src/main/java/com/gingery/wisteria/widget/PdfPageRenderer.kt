@@ -13,11 +13,69 @@ data class PdfRenderResult(
     val cursor: PdfCursor,
 )
 
+data class PdfPageSize(val width: Int, val height: Int)
+
 object PdfPageRenderer {
     fun pageCount(file: File): Int {
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             PdfRenderer(pfd).use { renderer ->
                 return renderer.pageCount
+            }
+        }
+    }
+
+    fun pageSize(file: File, pageIndex: Int): PdfPageSize {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val pageNo = PdfPager.clampPage(pageIndex, renderer.pageCount)
+                renderer.openPage(pageNo).use { page ->
+                    return PdfPageSize(page.width, page.height)
+                }
+            }
+        }
+    }
+
+    fun segmentCount(
+        file: File,
+        pageIndex: Int,
+        segmented: Boolean,
+        cropMargins: Boolean,
+        viewportWidth: Int,
+        viewportHeight: Int,
+    ): Int {
+        if (!segmented) return 1
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                val pageNo = PdfPager.clampPage(pageIndex, renderer.pageCount)
+                renderer.openPage(pageNo).use { page ->
+                    val source = PdfLayout.sourceBitmapSize(page.width, page.height, viewportWidth)
+                    if (!cropMargins) {
+                        return PdfLayout.segmentCount(
+                            source.width,
+                            source.height,
+                            viewportWidth,
+                            viewportHeight,
+                            true,
+                        )
+                    }
+                    val full = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        full.eraseColor(Color.WHITE)
+                        page.render(full, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        val pixels = IntArray(source.width * source.height)
+                        full.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+                        val bounds = BitmapCrop.contentBounds(pixels, source.width, source.height)
+                        return PdfLayout.segmentCount(
+                            bounds.width,
+                            bounds.height,
+                            viewportWidth,
+                            viewportHeight,
+                            true,
+                        )
+                    } finally {
+                        full.recycle()
+                    }
+                }
             }
         }
     }
@@ -36,32 +94,31 @@ object PdfPageRenderer {
                 val count = renderer.pageCount
                 val pageNo = PdfPager.clampPage(pageIndex, count)
                 renderer.openPage(pageNo).use { page ->
-                    val maxSide = 1400
-                    val scale = minOf(
-                        maxSide.toFloat() / page.width.coerceAtLeast(1),
-                        maxSide.toFloat() / page.height.coerceAtLeast(1),
-                        3f,
-                    ).coerceAtLeast(0.4f)
-                    val bmpW = (page.width * scale).toInt().coerceAtLeast(1)
-                    val bmpH = (page.height * scale).toInt().coerceAtLeast(1)
-                    val full = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                    val source = PdfLayout.sourceBitmapSize(page.width, page.height, viewportWidth)
+                    val full = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
                     full.eraseColor(Color.WHITE)
                     page.render(full, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-                    val pixels = IntArray(bmpW * bmpH)
-                    full.getPixels(pixels, 0, bmpW, 0, 0, bmpW, bmpH)
+                    val pixels = IntArray(source.width * source.height)
+                    full.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
                     val bounds = if (cropMargins) {
-                        BitmapCrop.contentBounds(pixels, bmpW, bmpH)
+                        BitmapCrop.contentBounds(pixels, source.width, source.height)
                     } else {
-                        CropRect(0, 0, bmpW, bmpH)
+                        CropRect(0, 0, source.width, source.height)
                     }
-                    val segments = BitmapCrop.segmentCount(bounds.height, viewportHeight.coerceAtLeast(1), segmented)
+                    val segments = PdfLayout.segmentCount(
+                        bounds.width,
+                        bounds.height,
+                        viewportWidth,
+                        viewportHeight,
+                        segmented,
+                    )
                     val cursor = PdfCursor(pageNo, segmentIndex.coerceIn(0, segments - 1), segments)
                     val slice = BitmapCrop.segmentRect(bounds, cursor.segmentIndex, segments)
                     val cropped = Bitmap.createBitmap(full, slice.left, slice.top, slice.width, slice.height)
                     if (cropped !== full) full.recycle()
 
-                    val fitted = fit(cropped, viewportWidth.coerceAtLeast(32), viewportHeight.coerceAtLeast(32))
+                    val fitted = fit(cropped, viewportWidth, viewportHeight)
                     if (fitted !== cropped) cropped.recycle()
                     return PdfRenderResult(fitted, count, cursor)
                 }
@@ -69,11 +126,16 @@ object PdfPageRenderer {
         }
     }
 
-    private fun fit(src: Bitmap, maxW: Int, maxH: Int): Bitmap {
-        val scale = minOf(maxW.toFloat() / src.width, maxH.toFloat() / src.height, 1f)
+    private fun fit(src: Bitmap, viewportWidth: Int, viewportHeight: Int): Bitmap {
+        val canvasSize = PdfLayout.cappedViewport(viewportWidth, viewportHeight)
+        val scale = minOf(
+            canvasSize.width.toFloat() / src.width.coerceAtLeast(1),
+            canvasSize.height.toFloat() / src.height.coerceAtLeast(1),
+            1f,
+        )
         val w = (src.width * scale).toInt().coerceAtLeast(1)
         val h = (src.height * scale).toInt().coerceAtLeast(1)
-        val out = Bitmap.createBitmap(maxW.coerceAtMost(900), maxH.coerceAtMost(900), Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(canvasSize.width, canvasSize.height, Bitmap.Config.RGB_565)
         out.eraseColor(Color.WHITE)
         val canvas = Canvas(out)
         val left = ((out.width - w) / 2f)

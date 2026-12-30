@@ -37,10 +37,13 @@ object BitmapCrop {
     }
 
     fun segmentCount(contentHeight: Int, viewportHeight: Int, segmented: Boolean): Int {
-        if (!segmented) return 1
-        val view = viewportHeight.coerceAtLeast(1)
-        val content = contentHeight.coerceAtLeast(1)
-        return ((content + view - 1) / view).coerceIn(1, 8)
+        return PdfLayout.segmentCount(
+            pageWidth = 1,
+            pageHeight = contentHeight,
+            viewportWidth = 1,
+            viewportHeight = viewportHeight,
+            segmented = segmented,
+        )
     }
 
     fun segmentRect(bounds: CropRect, index: Int, count: Int): CropRect {

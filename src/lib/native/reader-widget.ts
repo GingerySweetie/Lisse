@@ -23,16 +23,35 @@ export interface WidgetOpenPayload {
   position: number;
   updatedAt: number;
   missing?: boolean;
+  unbound?: boolean;
+}
+
+export interface WidgetCacheRow {
+  bookId: string;
+  revision: string;
+  bytes: number;
+  tooLarge: boolean;
 }
 
 export interface ReaderWidgetPlugin {
   getInitialOpen(): Promise<{ open: WidgetOpenPayload | null }>;
   syncCatalog(opts: { books: WidgetCatalogBook[] }): Promise<void>;
-  getProgressSnapshot(): Promise<{ progress: WidgetProgressRow[]; boundBookIds: string[] }>;
+  getProgressSnapshot(): Promise<{
+    progress: WidgetProgressRow[];
+    boundBookIds: string[];
+    cache: WidgetCacheRow[];
+    maxBookBytes: number;
+  }>;
   putProgress(opts: WidgetProgressRow): Promise<WidgetProgressRow>;
-  beginWrite(opts: { bookId: string; format: string }): Promise<void>;
-  appendWrite(opts: { bookId: string; format: string; data: string }): Promise<void>;
-  finishWrite(opts: { bookId: string; format: string }): Promise<void>;
+  beginWrite(opts: {
+    bookId: string;
+    format: string;
+    revision: string;
+    expectedBytes: number;
+  }): Promise<{ sessionId: string }>;
+  appendWrite(opts: { sessionId: string; data: string }): Promise<void>;
+  finishWrite(opts: { sessionId: string; bookId: string }): Promise<void>;
+  abortWrite(opts: { sessionId: string }): Promise<void>;
   dropBook(opts: { bookId: string }): Promise<void>;
   refresh(): Promise<void>;
   addListener(
@@ -49,21 +68,36 @@ export function readerWidgetAvailable(): boolean {
 
 export { bytesToBase64 } from '../reader/widget-model';
 
+export const MAX_WIDGET_BOOK_BYTES = 32 * 1024 * 1024;
+
 export async function writeWidgetFile(
   bookId: string,
   format: string,
   bytes: Uint8Array,
+  revision: string,
 ): Promise<void> {
-  await ReaderWidget.beginWrite({ bookId, format });
-  const size = 192 * 1024;
-  for (let i = 0; i < bytes.length; i += size) {
-    await ReaderWidget.appendWrite({
-      bookId,
-      format,
-      data: bytesToBase64(bytes.subarray(i, i + size)),
-    });
+  if (bytes.byteLength > MAX_WIDGET_BOOK_BYTES) {
+    throw new Error('book too large');
   }
-  await ReaderWidget.finishWrite({ bookId, format });
+  const { sessionId } = await ReaderWidget.beginWrite({
+    bookId,
+    format,
+    revision,
+    expectedBytes: bytes.byteLength,
+  });
+  try {
+    const size = 192 * 1024;
+    for (let i = 0; i < bytes.length; i += size) {
+      await ReaderWidget.appendWrite({
+        sessionId,
+        data: bytesToBase64(bytes.subarray(i, i + size)),
+      });
+    }
+    await ReaderWidget.finishWrite({ sessionId, bookId });
+  } catch (err) {
+    await ReaderWidget.abortWrite({ sessionId }).catch(() => {});
+    throw err;
+  }
 }
 
 export default ReaderWidget;

@@ -5,21 +5,8 @@ import { db } from '../db';
 import ReaderWidget, { readerWidgetAvailable, type WidgetOpenPayload } from '../lib/native/reader-widget';
 import { pullWidgetProgress, syncReaderWidgets } from '../lib/reader/widget-sync';
 
-async function openFromWidget(
-  payload: WidgetOpenPayload | null | undefined,
-  navigate: (path: string) => void,
-) {
-  if (!payload?.bookId) return;
-  await pullWidgetProgress();
-  if (payload.prepare) {
-    await syncReaderWidgets([payload.bookId]);
-  }
-  const book = await db.books.get(payload.bookId);
-  if (!book) {
-    navigate('/books');
-    return;
-  }
-  navigate(`/read/${book.id}?from=widget`);
+function openKey(payload: WidgetOpenPayload): string {
+  return `${payload.bookId}:${payload.position}:${payload.updatedAt}:${payload.prepare ? 1 : 0}:${payload.unbound ? 1 : 0}`;
 }
 
 export default function ReaderWidgetBridge() {
@@ -29,20 +16,50 @@ export default function ReaderWidgetBridge() {
     if (!readerWidgetAvailable()) return;
     let cancelled = false;
     let handle: { remove: () => void } | undefined;
+    let openSeq = 0;
+    const seen = new Set<string>();
+
+    async function openFromWidget(payload: WidgetOpenPayload | null | undefined) {
+      if (!payload || cancelled) return;
+      const key = openKey(payload);
+      if (seen.has(key)) return;
+      seen.add(key);
+      const seq = ++openSeq;
+      await pullWidgetProgress();
+      if (cancelled || seq !== openSeq) return;
+      if (payload.unbound || !payload.bookId) {
+        navigate('/books');
+        return;
+      }
+      if (payload.prepare) {
+        await syncReaderWidgets([payload.bookId]);
+        if (cancelled || seq !== openSeq) return;
+      }
+      const book = await db.books.get(payload.bookId);
+      if (cancelled || seq !== openSeq) return;
+      if (!book || payload.missing) {
+        navigate('/books');
+        return;
+      }
+      navigate(`/read/${book.id}?from=widget&pos=${Math.max(0, payload.position)}`);
+    }
 
     void (async () => {
-      await syncReaderWidgets();
-      if (cancelled) return;
       try {
-        const initial = await ReaderWidget.getInitialOpen();
-        if (!cancelled) await openFromWidget(initial.open, navigate);
         const listener = await ReaderWidget.addListener('widgetOpen', (payload) => {
-          void openFromWidget(payload, navigate);
+          void openFromWidget(payload);
         });
+        if (cancelled) {
+          listener.remove();
+          return;
+        }
         handle = listener;
+        const initial = await ReaderWidget.getInitialOpen();
+        if (!cancelled) await openFromWidget(initial.open);
       } catch {
         // Plugin missing on older APKs.
       }
+      if (!cancelled) void syncReaderWidgets();
     })();
 
     const onVisible = () => {
@@ -52,6 +69,7 @@ export default function ReaderWidgetBridge() {
 
     return () => {
       cancelled = true;
+      openSeq += 1;
       handle?.remove();
       document.removeEventListener('visibilitychange', onVisible);
     };

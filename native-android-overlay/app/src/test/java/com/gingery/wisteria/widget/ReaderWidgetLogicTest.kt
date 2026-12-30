@@ -104,5 +104,57 @@ class ReaderWidgetLogicTest {
         assertTrue(gate.isCurrent(7, second))
         gate.drop(7)
         assertFalse(gate.isCurrent(7, second))
+        val reused = gate.next(7)
+        assertTrue(reused > second)
+        assertFalse(gate.isCurrent(7, second))
+        assertTrue(gate.isCurrent(7, reused))
+    }
+
+    @Test
+    fun pdfSegmentCountUsesWidthFitHeightNotRawBitmap() {
+        // Tall page fitted to a short viewport needs multiple segments.
+        val count = PdfLayout.segmentCount(
+            pageWidth = 600,
+            pageHeight = 1800,
+            viewportWidth = 300,
+            viewportHeight = 300,
+            segmented = true,
+        )
+        // width-fit scale 0.5 → displayed height 900 → 3 segments of 300.
+        assertEquals(3, count)
+        val rawWouldBe = BitmapCrop.segmentCount(1800, 300, true)
+        assertTrue(rawWouldBe > count)
+    }
+
+    @Test
+    fun cappedViewportStaysWithinRemoteViewsBudget() {
+        val size = PdfLayout.cappedViewport(2000, 2000)
+        assertTrue(size.width <= PdfLayout.MAX_BITMAP_SIDE)
+        assertTrue(size.height <= PdfLayout.MAX_BITMAP_SIDE)
+        assertTrue(size.width * size.height * 2 <= PdfLayout.MAX_BITMAP_BYTES)
+        val source = PdfLayout.sourceBitmapSize(4000, 8000, 400)
+        assertTrue(source.width * source.height * 4 <= PdfLayout.MAX_BITMAP_BYTES * 2)
+    }
+
+    @Test
+    fun pdfPagerBackwardUsesPreviousPageSegmentCount() {
+        val segments = mapOf(0 to 2, 1 to 4, 2 to 1)
+        val start = PdfCursor(1, 0, 4)
+        val back = PdfPager.advance(start, 3, -1) { segments[it] ?: 1 }
+        assertEquals(0, back.pageIndex)
+        assertEquals(1, back.segmentIndex)
+        assertEquals(2, back.segmentCount)
+        val clamped = PdfPager.clamp(PdfCursor(1, 9, 4), 3) { segments[it] ?: 1 }
+        assertEquals(3, clamped.segmentIndex)
+    }
+
+    @Test
+    fun rapidGenerationBumpsSerializeLatestRender() {
+        val gate = RenderGeneration()
+        val tokens = (1..20).map { gate.next(3) }
+        assertTrue(gate.isCurrent(3, tokens.last()))
+        for (token in tokens.dropLast(1)) {
+            assertFalse(gate.isCurrent(3, token))
+        }
     }
 }

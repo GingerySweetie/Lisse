@@ -26,6 +26,10 @@ class ReaderWidgetPlugin : Plugin() {
         val payload = intentToOpen(intent) ?: return
         pendingOpen = payload
         notifyListeners("widgetOpen", payload)
+        pendingOpen = null
+        intent?.removeExtra("bookId")
+        intent?.removeExtra("prepareBookId")
+        intent?.action = null
     }
 
     @PluginMethod
@@ -79,9 +83,20 @@ class ReaderWidgetPlugin : Plugin() {
             o.put("updatedAt", row.updatedAt)
             arr.put(o)
         }
+        val cache = JSArray()
+        for (row in store.cacheState()) {
+            val o = JSObject()
+            o.put("bookId", row.bookId)
+            o.put("revision", row.revision)
+            o.put("bytes", row.bytes)
+            o.put("tooLarge", row.tooLarge)
+            cache.put(o)
+        }
         val ret = JSObject()
         ret.put("progress", arr)
         ret.put("boundBookIds", JSArray(store.boundBookIds().toList()))
+        ret.put("cache", cache)
+        ret.put("maxBookBytes", ReaderWidgetStore.MAX_BOOK_BYTES)
         call.resolve(ret)
     }
 
@@ -106,26 +121,48 @@ class ReaderWidgetPlugin : Plugin() {
     fun beginWrite(call: PluginCall) {
         val bookId = call.getString("bookId") ?: return call.reject("bookId required")
         val format = call.getString("format") ?: "txt"
-        store().beginWrite(bookId, format)
-        call.resolve()
+        val revision = call.getString("revision") ?: ""
+        val expectedBytes = call.getLong("expectedBytes") ?: 0L
+        try {
+            val session = store().beginWrite(bookId, format, revision, expectedBytes)
+            val ret = JSObject()
+            ret.put("sessionId", session)
+            call.resolve(ret)
+        } catch (err: Exception) {
+            call.reject(err.message ?: "beginWrite failed")
+        }
     }
 
     @PluginMethod
     fun appendWrite(call: PluginCall) {
-        val bookId = call.getString("bookId") ?: return call.reject("bookId required")
-        val format = call.getString("format") ?: "txt"
+        val sessionId = call.getString("sessionId") ?: return call.reject("sessionId required")
         val data = call.getString("data") ?: return call.reject("data required")
-        val bytes = Base64.decode(data, Base64.DEFAULT)
-        store().appendWrite(bookId, format, bytes)
-        call.resolve()
+        try {
+            val bytes = Base64.decode(data, Base64.DEFAULT)
+            store().appendWrite(sessionId, bytes)
+            call.resolve()
+        } catch (err: Exception) {
+            call.reject(err.message ?: "appendWrite failed")
+        }
     }
 
     @PluginMethod
     fun finishWrite(call: PluginCall) {
-        val bookId = call.getString("bookId") ?: return call.reject("bookId required")
-        val format = call.getString("format") ?: "txt"
-        store().finishWrite(bookId, format)
-        ReaderWidgetUpdater.updateBook(context, bookId)
+        val sessionId = call.getString("sessionId") ?: return call.reject("sessionId required")
+        val bookId = call.getString("bookId")
+        try {
+            store().finishWrite(sessionId)
+            if (!bookId.isNullOrBlank()) ReaderWidgetUpdater.updateBook(context, bookId)
+            call.resolve()
+        } catch (err: Exception) {
+            call.reject(err.message ?: "finishWrite failed")
+        }
+    }
+
+    @PluginMethod
+    fun abortWrite(call: PluginCall) {
+        val sessionId = call.getString("sessionId") ?: return call.reject("sessionId required")
+        store().abortWrite(sessionId)
         call.resolve()
     }
 
@@ -157,7 +194,17 @@ class ReaderWidgetPlugin : Plugin() {
         val store = ReaderWidgetStore(context)
         val widgetId = intent.getIntExtra(ReaderWidgetRenderer.EXTRA_WIDGET_ID, -1)
         val config = if (widgetId >= 0) store.widgetConfig(widgetId) else null
-        val resolvedId = bookId ?: config?.bookId ?: return null
+        val resolvedId = bookId ?: config?.bookId
+        if (resolvedId.isNullOrBlank()) {
+            val payload = JSObject()
+            payload.put("bookId", "")
+            payload.put("prepare", false)
+            payload.put("position", 0)
+            payload.put("updatedAt", 0)
+            payload.put("missing", true)
+            payload.put("unbound", true)
+            return payload
+        }
         val progress = store.progress(resolvedId)
         val book = store.book(resolvedId)
         val payload = JSObject()

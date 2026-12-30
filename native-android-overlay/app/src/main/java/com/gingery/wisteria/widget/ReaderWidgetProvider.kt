@@ -17,6 +17,11 @@ class ReaderWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle,
     ) {
+        val store = ReaderWidgetStore(context)
+        val bookId = store.widgetConfig(appWidgetId).bookId
+        if (!bookId.isNullOrBlank()) {
+            ReaderWidgetRenderer.reconcileBoundWidgets(context, bookId, pageChanged = false)
+        }
         ReaderWidgetUpdater.update(context, intArrayOf(appWidgetId))
     }
 
@@ -43,19 +48,7 @@ class ReaderWidgetProvider : AppWidgetProvider() {
             -> {
                 if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                     val pending = goAsync()
-                    Thread {
-                        try {
-                            when (action) {
-                                ReaderWidgetRenderer.ACTION_PREV -> ReaderWidgetRenderer.turn(context, widgetId, -1)
-                                ReaderWidgetRenderer.ACTION_NEXT -> ReaderWidgetRenderer.turn(context, widgetId, 1)
-                                ReaderWidgetRenderer.ACTION_FONT_DOWN -> ReaderWidgetRenderer.bumpFont(context, widgetId, -1)
-                                ReaderWidgetRenderer.ACTION_FONT_UP -> ReaderWidgetRenderer.bumpFont(context, widgetId, 1)
-                            }
-                            ReaderWidgetUpdater.update(context, intArrayOf(widgetId))
-                        } finally {
-                            pending.finish()
-                        }
-                    }.start()
+                    ReaderWidgetUpdater.enqueueClick(context, widgetId, action, pending)
                     return
                 }
             }

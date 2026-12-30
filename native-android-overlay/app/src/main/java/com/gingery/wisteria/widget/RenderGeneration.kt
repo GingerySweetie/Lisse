@@ -6,6 +6,8 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Per-widget generation tokens. A later page turn or resize bumps the
  * token so an older async render cannot paint over the newer page.
+ * Dropping a widget increments the token instead of removing it, so a
+ * reused appWidgetId cannot revive a stale in-flight render (ABA).
  */
 class RenderGeneration {
     private val tokens = ConcurrentHashMap<Int, AtomicLong>()
@@ -19,6 +21,6 @@ class RenderGeneration {
     }
 
     fun drop(widgetId: Int) {
-        tokens.remove(widgetId)
+        tokens.getOrPut(widgetId) { AtomicLong(0) }.incrementAndGet()
     }
 }

@@ -62,6 +62,16 @@ object ReaderWidgetRenderer {
             return views
         }
         views.setTextViewText(R.id.widget_title, book.title)
+        if (store.isTooLarge(book.id)) {
+            showMessage(
+                views,
+                book.title,
+                "这本书太大，无法放到小组件",
+                showPdf = false,
+                showText = true,
+            )
+            return views
+        }
         if (!store.hasBookFile(book)) {
             showMessage(
                 views,
@@ -73,9 +83,7 @@ object ReaderWidgetRenderer {
             return views
         }
         store.touch(book)
-        val (widthPx, heightPx) = widgetSizePx(context, widgetId)
-        val contentH = (heightPx - dp(context, 72)).coerceAtLeast(48)
-        val contentW = (widthPx - dp(context, 16)).coerceAtLeast(48)
+        val (contentW, contentH) = contentViewport(context, widgetId)
         return try {
             if (book.format == "pdf") {
                 renderPdf(store, book, config, views, contentW, contentH)
@@ -125,9 +133,6 @@ object ReaderWidgetRenderer {
         views.setTextViewText(R.id.widget_progress, "$pct%")
         views.setTextViewText(R.id.widget_status, "")
         views.setViewVisibility(R.id.widget_status, View.GONE)
-        if (config.textStart != page.start) {
-            store.saveWidgetConfig(config.copy(textStart = page.start))
-        }
         return views
     }
 
@@ -162,63 +167,105 @@ object ReaderWidgetRenderer {
         }
         views.setTextViewText(R.id.widget_progress, label)
         views.setViewVisibility(R.id.widget_status, View.GONE)
-        if (config.pdfSegment != result.cursor.segmentIndex) {
-            store.saveWidgetConfig(config.copy(pdfSegment = result.cursor.segmentIndex))
-        }
         return views
     }
 
-    fun turn(context: Context, widgetId: Int, delta: Int) {
+    fun turn(context: Context, widgetId: Int, delta: Int): String? {
         val store = ReaderWidgetStore(context)
         val config = store.widgetConfig(widgetId)
-        val bookId = config.bookId ?: return
-        val book = store.book(bookId) ?: return
-        if (!store.hasBookFile(book)) return
+        val bookId = config.bookId ?: return null
+        val book = store.book(bookId) ?: return null
+        if (!store.hasBookFile(book)) return bookId
         val now = System.currentTimeMillis()
         if (book.format == "pdf") {
             val file = store.bookFile(book)
             val pageCount = PdfPageRenderer.pageCount(file)
             val currentPage = store.progress(bookId)?.position ?: book.lastPosition
-            val (widthPx, heightPx) = widgetSizePx(context, widgetId)
-            val contentH = (heightPx - dp(context, 72)).coerceAtLeast(48)
-            val rendered = PdfPageRenderer.render(
-                file, currentPage, config.pdfSegment, config.pdfSegmented, config.cropMargins,
-                (widthPx - dp(context, 16)).coerceAtLeast(48), contentH,
-            )
-            rendered.bitmap.recycle()
-            val next = PdfPager.advance(
-                PdfCursor(PdfPager.clampPage(currentPage, pageCount), config.pdfSegment, rendered.cursor.segmentCount),
+            val viewport = contentViewport(context, widgetId)
+            val segmentsForPage = { page: Int ->
+                PdfPageRenderer.segmentCount(
+                    file,
+                    page,
+                    config.pdfSegmented,
+                    config.cropMargins,
+                    viewport.first,
+                    viewport.second,
+                )
+            }
+            val current = PdfPager.clamp(
+                PdfCursor(currentPage, config.pdfSegment, segmentsForPage(currentPage)),
                 pageCount,
-                delta,
+                segmentsForPage,
             )
+            val next = PdfPager.advance(current, pageCount, delta, segmentsForPage)
             store.saveWidgetConfig(config.copy(pdfSegment = next.segmentIndex))
             store.putProgress(BookProgress(bookId, next.pageIndex, now))
+            reconcileBoundWidgets(context, bookId, widgetId, pageChanged = next.pageIndex != current.pageIndex)
         } else {
-            val content = store.readText(book) ?: return
-            val (widthPx, heightPx) = widgetSizePx(context, widgetId)
-            val contentH = (heightPx - dp(context, 72)).coerceAtLeast(48)
-            val contentW = (widthPx - dp(context, 16)).coerceAtLeast(48)
+            val content = store.readText(book) ?: return bookId
+            val viewport = contentViewport(context, widgetId)
             val metrics = textMetrics(context, config.fontSize)
-            val font = metrics.fontPx
-            val line = metrics.linePx
-            val measurer = metrics.measurer
             val start = TextPaginator.pageStartForOffset(
                 content,
                 store.progress(bookId)?.position ?: config.textStart,
-                contentW,
-                contentH,
-                font,
-                line,
-                measurer,
+                viewport.first,
+                viewport.second,
+                metrics.fontPx,
+                metrics.linePx,
+                metrics.measurer,
             )
             val nextStart = if (delta >= 0) {
-                TextPaginator.nextPageStart(content, start, contentW, contentH, font, line, measurer)
+                TextPaginator.nextPageStart(
+                    content, start, viewport.first, viewport.second, metrics.fontPx, metrics.linePx, metrics.measurer,
+                )
             } else {
-                TextPaginator.previousPageStart(content, start, contentW, contentH, font, line, measurer)
+                TextPaginator.previousPageStart(
+                    content, start, viewport.first, viewport.second, metrics.fontPx, metrics.linePx, metrics.measurer,
+                )
             }
             store.saveWidgetConfig(config.copy(textStart = nextStart))
             store.putProgress(BookProgress(bookId, nextStart, now))
+            reconcileBoundWidgets(context, bookId, widgetId, pageChanged = true)
         }
+        return bookId
+    }
+
+    fun reconcileBoundWidgets(
+        context: Context,
+        bookId: String,
+        sourceWidgetId: Int? = null,
+        pageChanged: Boolean = false,
+    ) {
+        val store = ReaderWidgetStore(context)
+        val book = store.book(bookId) ?: return
+        val progress = store.progress(bookId)?.position ?: book.lastPosition
+        for (id in store.widgetIdsForBook(bookId)) {
+            if (id == sourceWidgetId) continue
+            val config = store.widgetConfig(id)
+            val viewport = contentViewport(context, id)
+            if (book.format == "pdf" && store.hasBookFile(book)) {
+                val file = store.bookFile(book)
+                val segments = PdfPageRenderer.segmentCount(
+                    file, progress, config.pdfSegmented, config.cropMargins, viewport.first, viewport.second,
+                )
+                val nextSegment = if (pageChanged) 0 else config.pdfSegment.coerceIn(0, (segments - 1).coerceAtLeast(0))
+                store.saveWidgetConfig(config.copy(pdfSegment = nextSegment))
+            } else if (book.format != "pdf") {
+                val content = store.readText(book) ?: continue
+                val metrics = textMetrics(context, config.fontSize)
+                val start = TextPaginator.pageStartForOffset(
+                    content, progress, viewport.first, viewport.second, metrics.fontPx, metrics.linePx, metrics.measurer,
+                )
+                store.saveWidgetConfig(config.copy(textStart = start))
+            }
+        }
+    }
+
+    fun contentViewport(context: Context, widgetId: Int): Pair<Int, Int> {
+        val (widthPx, heightPx) = widgetSizePx(context, widgetId)
+        val contentH = (heightPx - dp(context, 72)).coerceAtLeast(48)
+        val contentW = (widthPx - dp(context, 16)).coerceAtLeast(48)
+        return contentW to contentH
     }
 
     fun bumpFont(context: Context, widgetId: Int, delta: Int) {
@@ -283,9 +330,15 @@ object ReaderWidgetRenderer {
         val options: Bundle = AppWidgetManager.getInstance(context).getAppWidgetOptions(widgetId)
         val density = context.resources.displayMetrics.density
         val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
-        val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 180)
-        val w = (minW * density).toInt().coerceAtLeast(120)
-        val h = (maxH * density).toInt().coerceAtLeast(120)
+        val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, minW)
+        val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180)
+        val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, minH)
+        val landscape = context.resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val wDp = if (landscape) maxW else minW
+        val hDp = if (landscape) minH else maxH
+        val w = (wDp * density).toInt().coerceAtLeast(120)
+        val h = (hDp * density).toInt().coerceAtLeast(120)
         return w to h
     }
 

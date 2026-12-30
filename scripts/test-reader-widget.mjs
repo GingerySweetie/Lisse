@@ -4,7 +4,13 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bytesToBase64, catalogFromBooks, mergeProgress } from '../src/lib/reader/widget-model.ts';
+import {
+  bookRevision,
+  bytesToBase64,
+  catalogFromBooks,
+  mergeProgress,
+  shouldExportBook,
+} from '../src/lib/reader/widget-model.ts';
 
 const books = [
   {
@@ -81,4 +87,13 @@ test('chunk encoder round-trips utf-8 and binary without duplicating a second li
   const encoded = bytesToBase64(text);
   const decoded = Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0));
   assert.deepEqual([...decoded], [...text]);
+});
+
+test('export skips unchanged cache revisions and rewrites oversized or stale books', () => {
+  const revision = bookRevision(12, 100);
+  assert.equal(shouldExportBook(revision, { revision, tooLarge: false }, 100), false);
+  assert.equal(shouldExportBook(revision, { revision: '11:100', tooLarge: false }, 100), true);
+  assert.equal(shouldExportBook(revision, undefined, 100), true);
+  assert.equal(shouldExportBook(revision, { revision, tooLarge: true }, 100), true);
+  assert.equal(shouldExportBook(revision, { revision, tooLarge: false }, 40 * 1024 * 1024), true);
 });
