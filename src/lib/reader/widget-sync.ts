@@ -95,13 +95,13 @@ export async function exportBook(
   await writeWidgetFile(bookId, book.format, bytes, revision);
 }
 
-export async function pushBookProgress(bookId: string, position: number): Promise<void> {
+export async function pushBookProgress(bookId: string, position: number, updatedAt = Date.now()): Promise<void> {
   if (!readerWidgetAvailable()) return;
   try {
     const row: WidgetProgressRow = {
       bookId,
       position: Math.max(0, position),
-      updatedAt: Date.now(),
+      updatedAt,
     };
     await ReaderWidget.putProgress(row);
   } catch {
