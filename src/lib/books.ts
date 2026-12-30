@@ -367,7 +367,7 @@ export async function updateReadingPosition(
     lastPosition: Math.max(0, position),
     updatedAt,
   });
-  void import('./reader/widget-sync').then((m) => m.pushBookProgress(bookId, position)).catch(() => {});
+  void import('./reader/widget-sync').then((m) => m.pushBookProgress(bookId, position, updatedAt)).catch(() => {});
 }
 
 /** Extract ~400 chars on either side of an anchor position. */
