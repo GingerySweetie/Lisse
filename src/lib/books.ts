@@ -45,6 +45,7 @@ export async function createBook(input: NewBookInput): Promise<Book> {
   } catch (err) {
     throw new Error(formatStorageError(err), { cause: err });
   }
+  void import('./reader/widget-sync').then((m) => m.syncReaderWidgets()).catch(() => {});
   return book;
 }
 
@@ -312,6 +313,9 @@ export async function createPdfBook(file: File, title: string, author: string) {
     const book = await createBook({ title, author, content: '', format: 'pdf', toc: [] });
     await db.pdfFiles.add({ bookId: book.id, file });
     return book;
+  }).then((book) => {
+    void import('./reader/widget-sync').then((m) => m.syncReaderWidgets()).catch(() => {});
+    return book;
   });
 }
 
@@ -335,6 +339,7 @@ export async function deleteBook(id: string): Promise<void> {
       await db.books.delete(id);
     },
   );
+  void import('./reader/widget-sync').then((m) => m.dropWidgetBook(id).then(() => m.syncReaderWidgets())).catch(() => {});
 }
 
 export async function getBookConversation(book: Book): Promise<Conversation> {
@@ -357,10 +362,12 @@ export async function updateReadingPosition(
   bookId: string,
   position: number,
 ): Promise<void> {
+  const updatedAt = Date.now();
   await db.books.update(bookId, {
     lastPosition: Math.max(0, position),
-    updatedAt: Date.now(),
+    updatedAt,
   });
+  void import('./reader/widget-sync').then((m) => m.pushBookProgress(bookId, position)).catch(() => {});
 }
 
 /** Extract ~400 chars on either side of an anchor position. */

@@ -41,6 +41,11 @@ interface PageLink {
 export default function PdfReader({ book }: { book: Book }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [page, setPage] = useState((book.lastPosition ?? 0) + 1);
+  const [seenPosition, setSeenPosition] = useState(book.lastPosition ?? 0);
+  if ((book.lastPosition ?? 0) !== seenPosition) {
+    setSeenPosition(book.lastPosition ?? 0);
+    setPage((book.lastPosition ?? 0) + 1);
+  }
   const [error, setError] = useState('');
   const [chromeHidden, setChromeHidden] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
