@@ -26,6 +26,7 @@ data class WidgetConfig(
     val cropMargins: Boolean,
     val textStart: Int,
     val pdfSegment: Int,
+    val bindingGeneration: Long = 0,
 )
 
 data class CacheState(
@@ -42,56 +43,41 @@ class ReaderWidgetStore(context: Context) {
     val rootDir: File = File(app.filesDir, "reader-widget").also { it.mkdirs() }
     val booksDir: File = File(rootDir, "books").also { it.mkdirs() }
     private val catalogFile = File(rootDir, "catalog.json")
-    private val progressFile = File(rootDir, "progress.json")
     private val writesDir = File(rootDir, "writes").also { it.mkdirs() }
-    private val clicksFile = File(rootDir, "clicks.json")
+    private val durable = WidgetDurableFiles(rootDir)
 
-    fun enqueueClick(widgetId: Int, action: String) = locked {
-        val queue = loadClickQueue()
-        val seq = prefs.getLong(KEY_CLICK_SEQ, 0L) + 1L
-        prefs.edit().putLong(KEY_CLICK_SEQ, seq).apply()
-        queue.offer(widgetId, action, seq)
-        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
+    fun enqueueClick(widgetId: Int, action: String): Boolean = locked {
+        durable.enqueue(widgetId, action)
+        true
     }
 
-    fun peekClick(): PendingClick? = locked { loadClickQueue().peek() }
+    fun peekClick(): PendingClick? = locked { durable.peek() }
 
-    fun saveClick(updated: PendingClick) = locked {
-        val queue = loadClickQueue()
-        queue.replace(updated)
-        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
-    }
+    fun saveClick(updated: PendingClick) = locked { durable.save(updated) }
 
-    fun ackClick(seq: Long) = locked {
-        val queue = loadClickQueue()
-        queue.ack(seq)
-        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
-    }
+    fun ackClick(seq: Long) = locked { durable.ack(seq) }
 
     fun commitClickState(
         seq: Long,
         progress: BookProgress?,
         configs: List<WidgetConfig>,
-    ) = locked {
-        if (progress != null) {
-            val map = readProgressMap()
-            map[progress.bookId] = ProgressMerge.merge(map[progress.bookId], progress)
-            writeProgressMap(map)
-        }
+    ): Boolean = locked {
+        val committed = durable.commitClickState(seq, progress, configs)
+        if (!committed) return@locked false
         val editor = prefs.edit()
         for (config in configs) {
+            val stored = durable.widget(config.widgetId) ?: config
             editor
-                .putString("book_${config.widgetId}", config.bookId)
-                .putInt("font_${config.widgetId}", config.fontSize.coerceIn(12, 28))
-                .putBoolean("pdfseg_${config.widgetId}", config.pdfSegmented)
-                .putBoolean("crop_${config.widgetId}", config.cropMargins)
-                .putInt("textstart_${config.widgetId}", config.textStart.coerceAtLeast(0))
-                .putInt("pdfsegidx_${config.widgetId}", config.pdfSegment.coerceAtLeast(0))
+                .putString("book_${stored.widgetId}", stored.bookId)
+                .putInt("font_${stored.widgetId}", stored.fontSize.coerceIn(12, 28))
+                .putBoolean("pdfseg_${stored.widgetId}", stored.pdfSegmented)
+                .putBoolean("crop_${stored.widgetId}", stored.cropMargins)
+                .putInt("textstart_${stored.widgetId}", stored.textStart.coerceAtLeast(0))
+                .putInt("pdfsegidx_${stored.widgetId}", stored.pdfSegment.coerceAtLeast(0))
+                .putLong("bindgen_${stored.widgetId}", stored.bindingGeneration)
         }
-        editor.apply()
-        val queue = loadClickQueue()
-        queue.ack(seq)
-        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
+        editor.commit()
+        true
     }
 
     fun catalog(): List<CatalogBook> = locked { readCatalog() }
@@ -120,47 +106,42 @@ class ReaderWidgetStore(context: Context) {
             val id = file.name.substringBefore('.')
             if (id !in live) file.delete()
         }
-        val progress = readProgressMap().filterKeys { it in live }
-        writeProgressMap(progress)
-        val widgetIds = prefs.all.keys.mapNotNull { key ->
+        durable.dropMissingBooks(live)
+        val widgetIds = (durable.widgets().keys + prefs.all.keys.mapNotNull { key ->
             if (key.startsWith("book_")) key.removePrefix("book_").toIntOrNull() else null
-        }
+        }).toSet()
         val editor = prefs.edit()
         for (id in widgetIds) {
-            val bound = prefs.getString("book_$id", null)
+            val bound = durable.widget(id)?.bookId ?: prefs.getString("book_$id", null)
             if (bound != null && bound !in live) {
                 editor.remove("book_$id")
             }
         }
-        editor.apply()
+        editor.commit()
     }
 
     fun book(bookId: String): CatalogBook? = catalog().firstOrNull { it.id == bookId }
 
     fun widgetConfig(widgetId: Int): WidgetConfig = locked {
-        WidgetConfig(
-            widgetId = widgetId,
-            bookId = prefs.getString("book_$widgetId", null),
-            fontSize = prefs.getInt("font_$widgetId", 16).coerceIn(12, 28),
-            pdfSegmented = prefs.getBoolean("pdfseg_$widgetId", false),
-            cropMargins = prefs.getBoolean("crop_$widgetId", false),
-            textStart = prefs.getInt("textstart_$widgetId", 0),
-            pdfSegment = prefs.getInt("pdfsegidx_$widgetId", 0),
-        )
+        durable.widget(widgetId) ?: migratePrefsWidget(widgetId)
     }
 
     fun saveWidgetConfig(config: WidgetConfig) = locked {
+        durable.saveWidget(config)
+        val stored = durable.widget(config.widgetId) ?: config
         prefs.edit()
-            .putString("book_${config.widgetId}", config.bookId)
-            .putInt("font_${config.widgetId}", config.fontSize.coerceIn(12, 28))
-            .putBoolean("pdfseg_${config.widgetId}", config.pdfSegmented)
-            .putBoolean("crop_${config.widgetId}", config.cropMargins)
-            .putInt("textstart_${config.widgetId}", config.textStart.coerceAtLeast(0))
-            .putInt("pdfsegidx_${config.widgetId}", config.pdfSegment.coerceAtLeast(0))
-            .apply()
+            .putString("book_${stored.widgetId}", stored.bookId)
+            .putInt("font_${stored.widgetId}", stored.fontSize.coerceIn(12, 28))
+            .putBoolean("pdfseg_${stored.widgetId}", stored.pdfSegmented)
+            .putBoolean("crop_${stored.widgetId}", stored.cropMargins)
+            .putInt("textstart_${stored.widgetId}", stored.textStart.coerceAtLeast(0))
+            .putInt("pdfsegidx_${stored.widgetId}", stored.pdfSegment.coerceAtLeast(0))
+            .putLong("bindgen_${stored.widgetId}", stored.bindingGeneration)
+            .commit()
     }
 
     fun deleteWidget(widgetId: Int) = locked {
+        durable.deleteWidget(widgetId)
         prefs.edit()
             .remove("book_$widgetId")
             .remove("font_$widgetId")
@@ -168,16 +149,21 @@ class ReaderWidgetStore(context: Context) {
             .remove("crop_$widgetId")
             .remove("textstart_$widgetId")
             .remove("pdfsegidx_$widgetId")
-            .apply()
+            .remove("bindgen_$widgetId")
+            .commit()
     }
 
     fun boundBookIds(): Set<String> = locked {
+        val fromFiles = durable.widgets().values.mapNotNull { it.bookId }.toSet()
+        if (fromFiles.isNotEmpty()) return@locked fromFiles
         prefs.all.keys.mapNotNull { key ->
             if (key.startsWith("book_")) prefs.getString(key, null) else null
         }.toSet()
     }
 
     fun widgetIdsForBook(bookId: String): List<Int> = locked {
+        val fromFiles = durable.widgets().filterValues { it.bookId == bookId }.keys.toList()
+        if (fromFiles.isNotEmpty() || durable.widgets().isNotEmpty()) return@locked fromFiles
         prefs.all.keys.mapNotNull { key ->
             if (!key.startsWith("book_")) return@mapNotNull null
             val id = key.removePrefix("book_").toIntOrNull() ?: return@mapNotNull null
@@ -185,19 +171,13 @@ class ReaderWidgetStore(context: Context) {
         }
     }
 
-    fun progressMap(): MutableMap<String, BookProgress> = locked { readProgressMap() }
+    fun progressMap(): MutableMap<String, BookProgress> = locked { durable.progressMap() }
 
-    fun progress(bookId: String): BookProgress? = locked { readProgressMap()[bookId] }
+    fun progress(bookId: String): BookProgress? = locked { durable.progress(bookId) }
 
-    fun putProgress(incoming: BookProgress): BookProgress = locked {
-        val map = readProgressMap()
-        val merged = ProgressMerge.merge(map[incoming.bookId], incoming)
-        map[incoming.bookId] = merged
-        writeProgressMap(map)
-        merged
-    }
+    fun putProgress(incoming: BookProgress): BookProgress = locked { durable.putProgress(incoming) }
 
-    fun saveProgressMap(map: Map<String, BookProgress>) = locked { writeProgressMap(map) }
+    fun saveProgressMap(map: Map<String, BookProgress>) = locked { durable.saveProgressMap(map) }
 
     fun bookFile(book: CatalogBook): File = BookCache.fileFor(booksDir, book.id, book.format)
 
@@ -277,9 +257,9 @@ class ReaderWidgetStore(context: Context) {
         booksDir.listFiles()?.forEach { file ->
             if (file.name.startsWith("$bookId.")) file.delete()
         }
-        val map = readProgressMap()
+        val map = durable.progressMap()
         map.remove(bookId)
-        writeProgressMap(map)
+        durable.saveProgressMap(map)
     }
 
     fun cacheEntries(): List<CacheEntry> = locked { cacheEntriesUnlocked() }
@@ -313,35 +293,27 @@ class ReaderWidgetStore(context: Context) {
         }
     }
 
-    private fun readProgressMap(): MutableMap<String, BookProgress> {
-        if (!progressFile.exists()) return mutableMapOf()
-        return try {
-            val obj = JSONObject(readAtomic(progressFile))
-            val out = mutableMapOf<String, BookProgress>()
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val id = keys.next()
-                val row = obj.getJSONObject(id)
-                out[id] = BookProgress(id, row.optInt("position", 0), row.optLong("updatedAt", 0L))
-            }
-            out
-        } catch (_: Exception) {
-            mutableMapOf()
+    private fun migratePrefsWidget(widgetId: Int): WidgetConfig {
+        val config = WidgetConfig(
+            widgetId = widgetId,
+            bookId = prefs.getString("book_$widgetId", null),
+            fontSize = prefs.getInt("font_$widgetId", 16).coerceIn(12, 28),
+            pdfSegmented = prefs.getBoolean("pdfseg_$widgetId", false),
+            cropMargins = prefs.getBoolean("crop_$widgetId", false),
+            textStart = prefs.getInt("textstart_$widgetId", 0),
+            pdfSegment = prefs.getInt("pdfsegidx_$widgetId", 0),
+            bindingGeneration = prefs.getLong("bindgen_$widgetId", 0L),
+        )
+        if (config.bookId != null || prefs.contains("font_$widgetId")) {
+            durable.saveWidget(config)
+            return durable.widget(widgetId) ?: config
         }
-    }
-
-    private fun writeProgressMap(map: Map<String, BookProgress>) {
-        val obj = JSONObject()
-        for ((id, row) in map) {
-            obj.put(
-                id,
-                JSONObject().put("position", row.position).put("updatedAt", row.updatedAt),
-            )
-        }
-        atomicWrite(progressFile, obj.toString())
+        return config
     }
 
     private fun boundBookIdsUnlocked(): Set<String> {
+        val fromFiles = durable.widgets().values.mapNotNull { it.bookId }.toSet()
+        if (fromFiles.isNotEmpty() || durable.widgets().isNotEmpty()) return fromFiles
         return prefs.all.keys.mapNotNull { key ->
             if (key.startsWith("book_")) prefs.getString(key, null) else null
         }.toSet()
@@ -395,57 +367,6 @@ class ReaderWidgetStore(context: Context) {
         }
     }
 
-    private fun loadClickQueue(): ClickQueue {
-        val queue = ClickQueue()
-        queue.restore(readClicks(), prefs.getLong(KEY_CLICK_APPLIED, 0L))
-        return queue
-    }
-
-    private fun readClicks(): List<PendingClick> {
-        if (!clicksFile.exists()) return emptyList()
-        return try {
-            val arr = JSONArray(readAtomic(clicksFile))
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val seq = o.optLong("seq", (i + 1).toLong())
-                    add(
-                        PendingClick(
-                            id = o.optString("id", "$seq"),
-                            seq = seq,
-                            widgetId = o.getInt("widgetId"),
-                            action = o.getString("action"),
-                            targetPosition = if (o.has("targetPosition")) o.getInt("targetPosition") else null,
-                            targetSegment = if (o.has("targetSegment")) o.getInt("targetSegment") else null,
-                            targetFont = if (o.has("targetFont")) o.getInt("targetFont") else null,
-                            retries = o.optInt("retries", 0),
-                        ),
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun writeClicks(clicks: List<PendingClick>, appliedSeq: Long) {
-        val arr = JSONArray()
-        for (click in clicks.takeLast(32)) {
-            val row = JSONObject()
-                .put("id", click.id)
-                .put("seq", click.seq)
-                .put("widgetId", click.widgetId)
-                .put("action", click.action)
-                .put("retries", click.retries)
-            if (click.targetPosition != null) row.put("targetPosition", click.targetPosition)
-            if (click.targetSegment != null) row.put("targetSegment", click.targetSegment)
-            if (click.targetFont != null) row.put("targetFont", click.targetFont)
-            arr.put(row)
-        }
-        atomicWrite(clicksFile, arr.toString())
-        prefs.edit().putLong(KEY_CLICK_APPLIED, appliedSeq).apply()
-    }
-
     private fun atomicWrite(file: File, text: String) {
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
@@ -487,8 +408,6 @@ class ReaderWidgetStore(context: Context) {
     companion object {
         const val PREFS = "reader_widget"
         const val MAX_BOOK_BYTES = BookCache.DEFAULT_MAX_BYTES
-        private const val KEY_CLICK_SEQ = "click_seq"
-        private const val KEY_CLICK_APPLIED = "click_applied"
         private val LOCK = Any()
         private val sessions = mutableMapOf<String, WriteSession>()
 

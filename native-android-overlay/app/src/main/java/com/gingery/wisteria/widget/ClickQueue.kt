@@ -8,6 +8,9 @@ data class PendingClick(
     val targetPosition: Int? = null,
     val targetSegment: Int? = null,
     val targetFont: Int? = null,
+    val targetBookId: String? = null,
+    val bindingGeneration: Long? = null,
+    val targetTimestamp: Long? = null,
     val retries: Int = 0,
 ) {
     val hasTarget: Boolean
@@ -68,4 +71,53 @@ object RetryPolicy {
     fun delayMs(attempt: Int): Long = 400L * attempt.coerceAtLeast(1)
 
     fun shouldRetry(attempt: Int): Boolean = attempt < MAX_ATTEMPTS
+}
+
+/** Decide whether a planned click may still mutate widget/book state. */
+object ClickReplay {
+    fun stillBound(click: PendingClick, config: WidgetConfig): Boolean {
+        if (click.targetBookId != null && click.targetBookId != config.bookId) return false
+        if (click.bindingGeneration != null && click.bindingGeneration != config.bindingGeneration) return false
+        return true
+    }
+
+    fun progressFor(click: PendingClick): BookProgress? {
+        val bookId = click.targetBookId ?: return null
+        val timestamp = click.targetTimestamp ?: return null
+        val position = click.targetPosition ?: return null
+        return BookProgress(bookId, position, timestamp)
+    }
+}
+
+object ClickCommit {
+    fun apply(
+        planned: PendingClick,
+        config: WidgetConfig,
+        bookFormat: String?,
+        commitState: (seq: Long, progress: BookProgress?, configs: List<WidgetConfig>) -> Boolean,
+    ): String? {
+        if (!ClickReplay.stillBound(planned, config)) {
+            if (!commitState(planned.seq, null, emptyList())) {
+                throw IllegalStateException("click ack failed")
+            }
+            return null
+        }
+        val bookId = planned.targetBookId ?: config.bookId
+        val configs = mutableListOf<WidgetConfig>()
+        var progress: BookProgress? = null
+        if (planned.targetFont != null) {
+            configs.add(config.copy(fontSize = planned.targetFont))
+        } else if (!bookId.isNullOrBlank() && planned.targetPosition != null) {
+            progress = ClickReplay.progressFor(planned)
+            if (bookFormat == "pdf") {
+                configs.add(config.copy(pdfSegment = planned.targetSegment ?: 0))
+            } else {
+                configs.add(config.copy(textStart = planned.targetPosition))
+            }
+        }
+        if (!commitState(planned.seq, progress, configs)) {
+            throw IllegalStateException("click commit failed")
+        }
+        return bookId
+    }
 }

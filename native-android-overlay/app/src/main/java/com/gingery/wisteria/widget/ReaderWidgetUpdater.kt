@@ -11,6 +11,7 @@ import java.util.concurrent.Executors
 object ReaderWidgetUpdater {
     val generation = RenderGeneration()
     private val serial = Executors.newSingleThreadExecutor()
+    private val accept = Executors.newSingleThreadExecutor()
     private const val JOB_ID = 24101
 
     fun updateAll(context: Context) {
@@ -71,16 +72,27 @@ object ReaderWidgetUpdater {
         pending: BroadcastReceiver.PendingResult,
     ) {
         val app = context.applicationContext
-        serial.execute {
+        accept.execute {
+            var scheduled = false
             try {
                 if (WidgetIds.owned(app, widgetId)) {
                     ReaderWidgetStore(app).enqueueClick(widgetId, action)
                 }
-                scheduleJob(app, 0)
+                scheduled = scheduleJob(app, 0)
+                if (!scheduled) scheduled = scheduleJob(app, 0)
+            } catch (_: Exception) {
+                scheduled = scheduleJob(app, 0) || scheduled
             } finally {
                 pending.finish()
             }
-            drainNow(app)
+            val accepted = scheduled
+            serial.execute {
+                if (!accepted) scheduleJob(app, RetryPolicy.delayMs(1))
+                drainNow(app)
+                if (ReaderWidgetStore(app).peekClick() != null) {
+                    scheduleJob(app, RetryPolicy.delayMs(1))
+                }
+            }
         }
     }
 
@@ -93,34 +105,27 @@ object ReaderWidgetUpdater {
         val app = context.applicationContext
         val store = ReaderWidgetStore(app)
         val touched = linkedSetOf<Int>()
-        while (true) {
-            val click = store.peekClick() ?: break
-            try {
-                if (!WidgetIds.owned(app, click.widgetId)) {
-                    store.ackClick(click.seq)
-                    continue
+        ClickDrain.run(
+            peek = { store.peekClick() },
+            owned = { WidgetIds.owned(app, it) },
+            plan = { ReaderWidgetRenderer.planClick(app, it) },
+            save = { store.saveClick(it) },
+            commit = { ReaderWidgetRenderer.commitClick(app, it) },
+            ack = { store.ackClick(it) },
+            scheduleRetry = { attempt ->
+                if (!scheduleJob(app, RetryPolicy.delayMs(attempt))) {
+                    scheduleJob(app, RetryPolicy.delayMs(attempt))
                 }
-                val planned = if (click.hasTarget) click else ReaderWidgetRenderer.planClick(app, click)
-                if (!planned.hasTarget) {
-                    store.ackClick(click.seq)
-                    continue
-                }
-                if (!click.hasTarget) store.saveClick(planned)
-                val bookId = ReaderWidgetRenderer.commitClick(app, planned)
+            },
+            touched = { widgetId, bookId ->
                 if (!bookId.isNullOrBlank()) touched.addAll(store.widgetIdsForBook(bookId))
-                touched.add(click.widgetId)
-            } catch (_: Exception) {
-                val next = click.copy(retries = click.retries + 1)
-                if (RetryPolicy.shouldRetry(next.retries)) {
-                    store.saveClick(next)
-                    scheduleJob(app, RetryPolicy.delayMs(next.retries))
-                } else {
-                    store.ackClick(click.seq)
-                }
-                break
-            }
-        }
+                touched.add(widgetId)
+            },
+        )
         for (id in touched) publish(app, id, generation.next(id))
+        if (store.peekClick() != null) {
+            scheduleJob(app, RetryPolicy.delayMs(1))
+        }
     }
 
     fun runSerialized(block: () -> Unit) {
