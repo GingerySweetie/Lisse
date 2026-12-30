@@ -37,6 +37,10 @@ export async function createBook(input: NewBookInput): Promise<Book> {
     totalChars: (format === 'dict' || format === 'pdf') ? (input.entryCount ?? 0) : input.content.length,
     lastPosition: 0,
     toc: input.toc ?? extractToc(input.content, format),
+    contentRevision:
+      format === 'pdf'
+        ? `p:${now}:0`
+        : `t:${input.content.length}:${now}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -311,8 +315,10 @@ export async function updateBookmarkName(
 export async function createPdfBook(file: File, title: string, author: string) {
   return db.transaction('rw', db.books, db.pdfFiles, async () => {
     const book = await createBook({ title, author, content: '', format: 'pdf', toc: [] });
+    const contentRevision = `p:${book.createdAt}:${file.size}`;
+    await db.books.update(book.id, { contentRevision });
     await db.pdfFiles.add({ bookId: book.id, file });
-    return book;
+    return { ...book, contentRevision };
   }).then((book) => {
     void import('./reader/widget-sync').then((m) => m.syncReaderWidgets()).catch(() => {});
     return book;
@@ -363,11 +369,15 @@ export async function updateReadingPosition(
   position: number,
 ): Promise<void> {
   const updatedAt = Date.now();
-  await db.books.update(bookId, {
-    lastPosition: Math.max(0, position),
-    updatedAt,
-  });
-  void import('./reader/widget-sync').then((m) => m.pushBookProgress(bookId, position, updatedAt)).catch(() => {});
+  const nextPosition = Math.max(0, position);
+  void import('./reader/widget-sync')
+    .then((m) => m.applyLocalProgress(bookId, nextPosition, updatedAt))
+    .catch(async () => {
+      await db.books.update(bookId, {
+        lastPosition: nextPosition,
+        updatedAt,
+      });
+    });
 }
 
 /** Extract ~400 chars on either side of an anchor position. */

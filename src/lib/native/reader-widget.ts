@@ -18,6 +18,7 @@ export interface WidgetProgressRow {
 }
 
 export interface WidgetOpenPayload {
+  eventId: string;
   bookId: string;
   prepare?: boolean;
   position: number;
@@ -76,21 +77,34 @@ export async function writeWidgetFile(
   bytes: Uint8Array,
   revision: string,
 ): Promise<void> {
-  if (bytes.byteLength > MAX_WIDGET_BOOK_BYTES) {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  await writeWidgetBlob(bookId, format, new Blob([copy.buffer]), revision);
+}
+
+export async function writeWidgetBlob(
+  bookId: string,
+  format: string,
+  blob: Blob,
+  revision: string,
+): Promise<void> {
+  if (blob.size > MAX_WIDGET_BOOK_BYTES) {
     throw new Error('book too large');
   }
   const { sessionId } = await ReaderWidget.beginWrite({
     bookId,
     format,
     revision,
-    expectedBytes: bytes.byteLength,
+    expectedBytes: blob.size,
   });
   try {
     const size = 192 * 1024;
-    for (let i = 0; i < bytes.length; i += size) {
+    for (let offset = 0; offset < blob.size; offset += size) {
+      const slice = blob.slice(offset, Math.min(blob.size, offset + size));
+      const bytes = new Uint8Array(await slice.arrayBuffer());
       await ReaderWidget.appendWrite({
         sessionId,
-        data: bytesToBase64(bytes.subarray(i, i + size)),
+        data: bytesToBase64(bytes),
       });
     }
     await ReaderWidget.finishWrite({ sessionId, bookId });

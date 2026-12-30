@@ -529,6 +529,8 @@ export interface Book {
   conversationId?: string;
   /** Last reading position (character offset into content). */
   lastPosition?: number;
+  /** Immutable identity of book bytes. Page turns must not change this. */
+  contentRevision?: string;
   /** Cached TOC extracted from headings (md) or 章节 markers (txt). */
   toc?: TocEntry[];
   createdAt: number;

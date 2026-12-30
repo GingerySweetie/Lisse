@@ -2,37 +2,98 @@ import { db } from '../../db';
 import ReaderWidget, {
   MAX_WIDGET_BOOK_BYTES,
   readerWidgetAvailable,
+  writeWidgetBlob,
   writeWidgetFile,
   type WidgetProgressRow,
 } from '../native/reader-widget';
-import { bookRevision, catalogFromBooks, mergeProgress, shouldExportBook } from './widget-model';
+import {
+  catalogFromBooks,
+  mergeProgress,
+  pdfContentRevision,
+  progressPayload,
+  SerialQueue,
+  shouldExportBook,
+  textContentRevision,
+} from './widget-model';
 
-export { bookRevision, catalogFromBooks, mergeProgress, shouldExportBook };
+export {
+  catalogFromBooks,
+  mergeProgress,
+  shouldExportBook,
+  textContentRevision,
+  pdfContentRevision,
+};
 
+const progressQueue = new SerialQueue();
 let inflight: Promise<void> | null = null;
 let queuedExtra: string[] | null = null;
 
+async function sliceBytes(blob: Blob, start: number, end: number): Promise<Uint8Array> {
+  return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+}
+
+export async function revisionForBook(bookId: string): Promise<string | null> {
+  const book = await db.books.get(bookId);
+  if (!book || book.format === 'dict') return null;
+  if (book.format === 'pdf') {
+    const record = await db.pdfFiles.get(bookId);
+    if (!record) return null;
+    const size = record.file.size;
+    const head = await sliceBytes(record.file, 0, Math.min(size, 64 * 1024));
+    const tailStart = Math.max(0, size - 64 * 1024);
+    const tail = await sliceBytes(record.file, tailStart, size);
+    return pdfContentRevision(size, head, tail, book.contentRevision);
+  }
+  return textContentRevision(book.content ?? '', book.contentRevision);
+}
+
 export async function pullWidgetProgress(): Promise<void> {
   if (!readerWidgetAvailable()) return;
-  try {
-    const snap = await ReaderWidget.getProgressSnapshot();
-    for (const row of snap.progress ?? []) {
-      const book = await db.books.get(row.bookId);
-      if (!book) continue;
-      const merged = mergeProgress(
-        { position: book.lastPosition ?? 0, updatedAt: book.updatedAt },
-        { position: row.position, updatedAt: row.updatedAt },
-      );
-      if (merged.position !== (book.lastPosition ?? 0) || merged.updatedAt !== book.updatedAt) {
-        await db.books.update(book.id, {
-          lastPosition: Math.max(0, merged.position),
-          updatedAt: merged.updatedAt,
+  await progressQueue.run(async () => {
+    try {
+      const snap = await ReaderWidget.getProgressSnapshot();
+      for (const row of snap.progress ?? []) {
+        await db.transaction('rw', db.books, async () => {
+          const book = await db.books.get(row.bookId);
+          if (!book) return;
+          const merged = mergeProgress(
+            { position: book.lastPosition ?? 0, updatedAt: book.updatedAt },
+            { position: row.position, updatedAt: row.updatedAt },
+          );
+          if (merged.position !== (book.lastPosition ?? 0) || merged.updatedAt !== book.updatedAt) {
+            await db.books.update(book.id, {
+              lastPosition: Math.max(0, merged.position),
+              updatedAt: merged.updatedAt,
+            });
+          }
         });
       }
+    } catch {
+      // Older APKs have no widget plugin.
     }
-  } catch {
-    // Older APKs have no widget plugin.
-  }
+  });
+}
+
+export async function applyLocalProgress(
+  bookId: string,
+  position: number,
+  updatedAt: number,
+): Promise<void> {
+  await progressQueue.run(async () => {
+    await db.transaction('rw', db.books, async () => {
+      const book = await db.books.get(bookId);
+      if (!book) return;
+      const merged = mergeProgress(
+        { position: book.lastPosition ?? 0, updatedAt: book.updatedAt },
+        { position, updatedAt },
+      );
+      await db.books.update(bookId, {
+        lastPosition: Math.max(0, merged.position),
+        updatedAt: merged.updatedAt,
+      });
+    });
+    await pushBookProgress(bookId, position, updatedAt);
+  });
 }
 
 export async function pushCatalog(): Promise<void> {
@@ -63,8 +124,11 @@ export async function exportBook(
     const record = await db.pdfFiles.get(bookId);
     if (!record) return;
     const size = record.file.size;
-    const revision = bookRevision(book.updatedAt, size);
-    if (!shouldExportBook(revision, cache, size, maxBytes) && size <= maxBytes) return;
+    const revision = (await revisionForBook(bookId)) ?? pdfContentRevision(size, new Uint8Array(), new Uint8Array());
+    if (book.contentRevision !== revision) {
+      await db.books.update(bookId, { contentRevision: revision });
+    }
+    if (!shouldExportBook(revision, cache, size, maxBytes)) return;
     if (size > maxBytes) {
       await ReaderWidget.beginWrite({
         bookId,
@@ -74,15 +138,16 @@ export async function exportBook(
       }).catch(() => {});
       return;
     }
-    const buf = new Uint8Array(await record.file.arrayBuffer());
-    await writeWidgetFile(bookId, 'pdf', buf, revision);
+    await writeWidgetBlob(bookId, 'pdf', record.file, revision);
     return;
   }
-  const bytes = new TextEncoder().encode(book.content ?? '');
-  const revision = bookRevision(book.updatedAt, bytes.byteLength);
-  if (!shouldExportBook(revision, cache, bytes.byteLength, maxBytes) && bytes.byteLength <= maxBytes) {
-    return;
+  const content = book.content ?? '';
+  const revision = textContentRevision(content, book.contentRevision);
+  if (book.contentRevision !== revision) {
+    await db.books.update(bookId, { contentRevision: revision });
   }
+  const bytes = new TextEncoder().encode(content);
+  if (!shouldExportBook(revision, cache, bytes.byteLength, maxBytes)) return;
   if (bytes.byteLength > maxBytes) {
     await ReaderWidget.beginWrite({
       bookId,
@@ -95,14 +160,14 @@ export async function exportBook(
   await writeWidgetFile(bookId, book.format, bytes, revision);
 }
 
-export async function pushBookProgress(bookId: string, position: number, updatedAt = Date.now()): Promise<void> {
+export async function pushBookProgress(
+  bookId: string,
+  position: number,
+  updatedAt: number,
+): Promise<void> {
   if (!readerWidgetAvailable()) return;
   try {
-    const row: WidgetProgressRow = {
-      bookId,
-      position: Math.max(0, position),
-      updatedAt,
-    };
+    const row: WidgetProgressRow = progressPayload(bookId, position, updatedAt);
     await ReaderWidget.putProgress(row);
   } catch {
     // Ignore missing plugin.

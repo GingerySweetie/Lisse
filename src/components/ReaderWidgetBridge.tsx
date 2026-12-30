@@ -3,11 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
 import { db } from '../db';
 import ReaderWidget, { readerWidgetAvailable, type WidgetOpenPayload } from '../lib/native/reader-widget';
+import { OpenEventConsumer } from '../lib/reader/widget-model';
 import { pullWidgetProgress, syncReaderWidgets } from '../lib/reader/widget-sync';
-
-function openKey(payload: WidgetOpenPayload): string {
-  return `${payload.bookId}:${payload.position}:${payload.updatedAt}:${payload.prepare ? 1 : 0}:${payload.unbound ? 1 : 0}`;
-}
 
 export default function ReaderWidgetBridge() {
   const navigate = useNavigate();
@@ -17,13 +14,11 @@ export default function ReaderWidgetBridge() {
     let cancelled = false;
     let handle: { remove: () => void } | undefined;
     let openSeq = 0;
-    const seen = new Set<string>();
+    const consumed = new OpenEventConsumer();
 
     async function openFromWidget(payload: WidgetOpenPayload | null | undefined) {
       if (!payload || cancelled) return;
-      const key = openKey(payload);
-      if (seen.has(key)) return;
-      seen.add(key);
+      if (!consumed.consume(payload.eventId)) return;
       const seq = ++openSeq;
       await pullWidgetProgress();
       if (cancelled || seq !== openSeq) return;

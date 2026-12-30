@@ -5,11 +5,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  bookRevision,
   bytesToBase64,
   catalogFromBooks,
   mergeProgress,
+  OpenEventConsumer,
+  pdfContentRevision,
+  progressPayload,
+  SerialQueue,
   shouldExportBook,
+  textContentRevision,
 } from '../src/lib/reader/widget-model.ts';
 
 const books = [
@@ -89,11 +93,67 @@ test('chunk encoder round-trips utf-8 and binary without duplicating a second li
   assert.deepEqual([...decoded], [...text]);
 });
 
-test('export skips unchanged cache revisions and rewrites oversized or stale books', () => {
-  const revision = bookRevision(12, 100);
-  assert.equal(shouldExportBook(revision, { revision, tooLarge: false }, 100), false);
-  assert.equal(shouldExportBook(revision, { revision: '11:100', tooLarge: false }, 100), true);
-  assert.equal(shouldExportBook(revision, undefined, 100), true);
-  assert.equal(shouldExportBook(revision, { revision, tooLarge: true }, 100), true);
-  assert.equal(shouldExportBook(revision, { revision, tooLarge: false }, 40 * 1024 * 1024), true);
+test('page turns keep the same content revision so widgets do not re-export', () => {
+  const before = textContentRevision('同一段正文');
+  const afterTurnUpdatedAt = 999;
+  const after = textContentRevision('同一段正文');
+  assert.equal(before, after);
+  assert.equal(shouldExportBook(after, { revision: before, tooLarge: false }, 12), false);
+  assert.notEqual(afterTurnUpdatedAt, 12);
+});
+
+test('same-size content replacement changes revision and exports again', () => {
+  const first = textContentRevision('abcd');
+  const second = textContentRevision('abce');
+  assert.equal(first.split(':')[1], second.split(':')[1]);
+  assert.notEqual(first, second);
+  assert.equal(shouldExportBook(second, { revision: first, tooLarge: false }, 4), true);
+
+  const head = new Uint8Array([1, 2, 3, 4]);
+  const tailA = new Uint8Array([9, 9, 9, 9]);
+  const tailB = new Uint8Array([8, 8, 8, 8]);
+  const pdfA = pdfContentRevision(100, head, tailA);
+  const pdfB = pdfContentRevision(100, head, tailB);
+  assert.notEqual(pdfA, pdfB);
+  assert.equal(shouldExportBook(pdfB, { revision: pdfA, tooLarge: false }, 100), true);
+});
+
+test('oversize status is not rewritten on every sync', () => {
+  const revision = textContentRevision('太大');
+  assert.equal(
+    shouldExportBook(revision, { revision, tooLarge: true }, 40 * 1024 * 1024),
+    false,
+  );
+  assert.equal(shouldExportBook(revision, undefined, 40 * 1024 * 1024), true);
+});
+
+test('delayed older progress push cannot beat a newer local write', () => {
+  const local = progressPayload('b', 40, 200);
+  const delayed = progressPayload('b', 10, 100);
+  assert.deepEqual(mergeProgress(local, delayed), local);
+});
+
+test('progress queue serializes concurrent pull and local writes', async () => {
+  const queue = new SerialQueue();
+  const order = [];
+  const first = queue.run(async () => {
+    order.push('start-a');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    order.push('end-a');
+  });
+  const second = queue.run(async () => {
+    order.push('start-b');
+    order.push('end-b');
+  });
+  await Promise.all([first, second]);
+  assert.deepEqual(order, ['start-a', 'end-a', 'start-b', 'end-b']);
+});
+
+test('widget open events are consumed once and a later tap still navigates', () => {
+  const consumer = new OpenEventConsumer(4);
+  assert.equal(consumer.consume('tap-1'), true);
+  assert.equal(consumer.consume('tap-1'), false);
+  // User leaves the reader and taps the same widget at the same position.
+  assert.equal(consumer.consume('tap-2'), true);
+  assert.equal(consumer.consume(undefined), false);
 });

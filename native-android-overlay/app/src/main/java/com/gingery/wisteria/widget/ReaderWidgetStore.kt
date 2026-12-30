@@ -44,6 +44,20 @@ class ReaderWidgetStore(context: Context) {
     private val catalogFile = File(rootDir, "catalog.json")
     private val progressFile = File(rootDir, "progress.json")
     private val writesDir = File(rootDir, "writes").also { it.mkdirs() }
+    private val clicksFile = File(rootDir, "clicks.json")
+
+    fun enqueueClick(widgetId: Int, action: String) = locked {
+        val queue = ClickQueue()
+        queue.restore(readClicks())
+        queue.offer(widgetId, action)
+        writeClicks(queue.snapshot())
+    }
+
+    fun drainClicks(): List<PendingClick> = locked {
+        val clicks = readClicks()
+        writeClicks(emptyList())
+        clicks
+    }
 
     fun catalog(): List<CatalogBook> = locked { readCatalog() }
 
@@ -344,6 +358,29 @@ class ReaderWidgetStore(context: Context) {
         booksDir.listFiles()?.forEach { file ->
             if (file.name.startsWith("$bookId.") && !file.name.endsWith(".too-large")) file.delete()
         }
+    }
+
+    private fun readClicks(): List<PendingClick> {
+        if (!clicksFile.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(readAtomic(clicksFile))
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(PendingClick(o.getInt("widgetId"), o.getString("action")))
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeClicks(clicks: List<PendingClick>) {
+        val arr = JSONArray()
+        for (click in clicks.takeLast(32)) {
+            arr.put(JSONObject().put("widgetId", click.widgetId).put("action", click.action))
+        }
+        atomicWrite(clicksFile, arr.toString())
     }
 
     private fun atomicWrite(file: File, text: String) {

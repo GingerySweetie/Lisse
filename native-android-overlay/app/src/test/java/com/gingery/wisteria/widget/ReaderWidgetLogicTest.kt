@@ -157,4 +157,17 @@ class ReaderWidgetLogicTest {
             assertFalse(gate.isCurrent(3, token))
         }
     }
+
+    @Test
+    fun clickQueueKeepsRapidTapsOrderedAndBoundsOverflow() {
+        val queue = ClickQueue(3)
+        queue.offer(1, "NEXT")
+        queue.offer(1, "NEXT")
+        queue.offer(2, "PREV")
+        queue.offer(2, "NEXT")
+        assertEquals(3, queue.size())
+        val drained = queue.drain()
+        assertEquals(listOf(1 to "NEXT", 2 to "PREV", 2 to "NEXT"), drained.map { it.widgetId to it.action })
+        assertEquals(0, queue.size())
+    }
 }

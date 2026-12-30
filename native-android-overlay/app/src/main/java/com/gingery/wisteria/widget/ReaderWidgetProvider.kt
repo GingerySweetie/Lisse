@@ -8,6 +8,7 @@ import android.os.Bundle
 
 class ReaderWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        ReaderWidgetUpdater.drain(context)
         ReaderWidgetUpdater.update(context, appWidgetIds)
     }
 
@@ -17,21 +18,11 @@ class ReaderWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle,
     ) {
-        val store = ReaderWidgetStore(context)
-        val bookId = store.widgetConfig(appWidgetId).bookId
-        if (!bookId.isNullOrBlank()) {
-            ReaderWidgetRenderer.reconcileBoundWidgets(context, bookId, pageChanged = false)
-        }
-        ReaderWidgetUpdater.update(context, intArrayOf(appWidgetId))
+        ReaderWidgetUpdater.resize(context, appWidgetId)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        val store = ReaderWidgetStore(context)
-        for (id in appWidgetIds) {
-            store.deleteWidget(id)
-            ReaderWidgetUpdater.generation.drop(id)
-        }
-        store.enforceCacheLimit()
+        ReaderWidgetUpdater.deleteWidgets(context, appWidgetIds)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -48,13 +39,14 @@ class ReaderWidgetProvider : AppWidgetProvider() {
             -> {
                 if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                     val pending = goAsync()
-                    ReaderWidgetUpdater.enqueueClick(context, widgetId, action, pending)
+                    ReaderWidgetUpdater.acceptClick(context, widgetId, action, pending)
                     return
                 }
             }
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             -> {
+                ReaderWidgetUpdater.drain(context)
                 ReaderWidgetUpdater.updateAll(context)
             }
         }

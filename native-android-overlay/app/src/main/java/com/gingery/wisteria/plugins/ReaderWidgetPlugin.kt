@@ -17,6 +17,7 @@ import com.gingery.wisteria.widget.ReaderWidgetUpdater
 @CapacitorPlugin(name = "ReaderWidget")
 class ReaderWidgetPlugin : Plugin() {
     private var pendingOpen: JSObject? = null
+    private var openSeq = 0L
 
     override fun load() {
         pendingOpen = intentToOpen(activity?.intent)
@@ -197,6 +198,7 @@ class ReaderWidgetPlugin : Plugin() {
         val resolvedId = bookId ?: config?.bookId
         if (resolvedId.isNullOrBlank()) {
             val payload = JSObject()
+            payload.put("eventId", nextEventId())
             payload.put("bookId", "")
             payload.put("prepare", false)
             payload.put("position", 0)
@@ -208,11 +210,17 @@ class ReaderWidgetPlugin : Plugin() {
         val progress = store.progress(resolvedId)
         val book = store.book(resolvedId)
         val payload = JSObject()
+        payload.put("eventId", nextEventId())
         payload.put("bookId", resolvedId)
         payload.put("prepare", !prepare.isNullOrBlank())
         payload.put("position", progress?.position ?: book?.lastPosition ?: 0)
         payload.put("updatedAt", progress?.updatedAt ?: 0)
         payload.put("missing", book == null)
         return payload
+    }
+
+    private fun nextEventId(): String {
+        openSeq += 1
+        return "${System.currentTimeMillis()}-$openSeq"
     }
 }
