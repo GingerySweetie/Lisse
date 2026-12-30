@@ -6,13 +6,13 @@ import android.app.job.JobService
 /** OS-backed drain so acknowledged clicks still run if the process is killed. */
 class ReaderWidgetJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
-        Thread {
+        ReaderWidgetUpdater.runSerialized {
             try {
                 ReaderWidgetUpdater.drainNow(applicationContext)
             } finally {
                 jobFinished(params, false)
             }
-        }.start()
+        }
         return true
     }
 

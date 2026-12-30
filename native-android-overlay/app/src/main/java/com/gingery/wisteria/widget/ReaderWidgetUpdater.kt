@@ -7,19 +7,15 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 object ReaderWidgetUpdater {
     val generation = RenderGeneration()
-    private val persistExecutor = Executors.newSingleThreadExecutor()
-    private val workExecutor = Executors.newSingleThreadExecutor()
-    private val draining = AtomicBoolean(false)
-    private val dirty = AtomicBoolean(false)
+    private val serial = Executors.newSingleThreadExecutor()
     private const val JOB_ID = 24101
 
     fun updateAll(context: Context) {
         val app = context.applicationContext
-        workExecutor.execute {
+        serial.execute {
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, ReaderWidgetProvider::class.java))
             for (id in ids) publish(app, id, generation.next(id))
@@ -28,7 +24,7 @@ object ReaderWidgetUpdater {
 
     fun update(context: Context, widgetIds: IntArray) {
         val app = context.applicationContext
-        workExecutor.execute {
+        serial.execute {
             for (id in widgetIds) {
                 if (WidgetIds.owned(app, id)) publish(app, id, generation.next(id))
             }
@@ -37,7 +33,7 @@ object ReaderWidgetUpdater {
 
     fun updateBook(context: Context, bookId: String) {
         val app = context.applicationContext
-        workExecutor.execute {
+        serial.execute {
             val ids = ReaderWidgetStore(app).widgetIdsForBook(bookId)
             for (id in ids) publish(app, id, generation.next(id))
         }
@@ -46,7 +42,7 @@ object ReaderWidgetUpdater {
     fun resize(context: Context, widgetId: Int) {
         val app = context.applicationContext
         if (!WidgetIds.owned(app, widgetId)) return
-        workExecutor.execute {
+        serial.execute {
             val store = ReaderWidgetStore(app)
             val bookId = store.widgetConfig(widgetId).bookId
             if (!bookId.isNullOrBlank()) {
@@ -58,7 +54,7 @@ object ReaderWidgetUpdater {
 
     fun deleteWidgets(context: Context, widgetIds: IntArray) {
         val app = context.applicationContext
-        persistExecutor.execute {
+        serial.execute {
             val store = ReaderWidgetStore(app)
             for (id in widgetIds) {
                 store.deleteWidget(id)
@@ -75,52 +71,26 @@ object ReaderWidgetUpdater {
         pending: BroadcastReceiver.PendingResult,
     ) {
         val app = context.applicationContext
-        persistExecutor.execute {
+        serial.execute {
             try {
                 if (WidgetIds.owned(app, widgetId)) {
                     ReaderWidgetStore(app).enqueueClick(widgetId, action)
                 }
+                scheduleJob(app, 0)
             } finally {
                 pending.finish()
             }
-            scheduleDrain(app)
+            drainNow(app)
         }
     }
 
     fun drain(context: Context) {
-        scheduleDrain(context.applicationContext)
+        val app = context.applicationContext
+        serial.execute { drainNow(app) }
     }
 
     fun drainNow(context: Context) {
         val app = context.applicationContext
-        if (!draining.compareAndSet(false, true)) {
-            dirty.set(true)
-            return
-        }
-        try {
-            do {
-                dirty.set(false)
-                applyClicks(app)
-            } while (dirty.get() || ReaderWidgetStore(app).peekClick() != null)
-        } finally {
-            draining.set(false)
-            if (dirty.get() || ReaderWidgetStore(app).peekClick() != null) scheduleDrain(app)
-        }
-    }
-
-    private fun scheduleDrain(app: Context) {
-        val scheduler = app.getSystemService(JobScheduler::class.java)
-        if (scheduler != null) {
-            val job = JobInfo.Builder(JOB_ID, ComponentName(app, ReaderWidgetJobService::class.java))
-                .setMinimumLatency(0)
-                .setOverrideDeadline(1500)
-                .build()
-            scheduler.schedule(job)
-        }
-        workExecutor.execute { drainNow(app) }
-    }
-
-    private fun applyClicks(app: Context) {
         val store = ReaderWidgetStore(app)
         val touched = linkedSetOf<Int>()
         while (true) {
@@ -130,32 +100,40 @@ object ReaderWidgetUpdater {
                     store.ackClick(click.seq)
                     continue
                 }
-                val bookId = when (click.action) {
-                    ReaderWidgetRenderer.ACTION_PREV ->
-                        ReaderWidgetRenderer.turn(app, click.widgetId, -1)
-                    ReaderWidgetRenderer.ACTION_NEXT ->
-                        ReaderWidgetRenderer.turn(app, click.widgetId, 1)
-                    ReaderWidgetRenderer.ACTION_FONT_DOWN -> {
-                        ReaderWidgetRenderer.bumpFont(app, click.widgetId, -1)
-                        store.widgetConfig(click.widgetId).bookId
-                    }
-                    ReaderWidgetRenderer.ACTION_FONT_UP -> {
-                        ReaderWidgetRenderer.bumpFont(app, click.widgetId, 1)
-                        store.widgetConfig(click.widgetId).bookId
-                    }
-                    else -> null
+                val planned = if (click.hasTarget) click else ReaderWidgetRenderer.planClick(app, click)
+                if (!planned.hasTarget) {
+                    store.ackClick(click.seq)
+                    continue
                 }
-                store.ackClick(click.seq)
-                if (!bookId.isNullOrBlank()) {
-                    touched.addAll(store.widgetIdsForBook(bookId))
-                }
+                if (!click.hasTarget) store.saveClick(planned)
+                val bookId = ReaderWidgetRenderer.commitClick(app, planned)
+                if (!bookId.isNullOrBlank()) touched.addAll(store.widgetIdsForBook(bookId))
                 touched.add(click.widgetId)
             } catch (_: Exception) {
-                // Leave the click queued so a later drain can retry.
+                val next = click.copy(retries = click.retries + 1)
+                if (RetryPolicy.shouldRetry(next.retries)) {
+                    store.saveClick(next)
+                    scheduleJob(app, RetryPolicy.delayMs(next.retries))
+                } else {
+                    store.ackClick(click.seq)
+                }
                 break
             }
         }
         for (id in touched) publish(app, id, generation.next(id))
+    }
+
+    fun runSerialized(block: () -> Unit) {
+        serial.execute(block)
+    }
+
+    private fun scheduleJob(app: Context, delayMs: Long): Boolean {
+        val scheduler = app.getSystemService(JobScheduler::class.java) ?: return false
+        val builder = JobInfo.Builder(JOB_ID, ComponentName(app, ReaderWidgetJobService::class.java))
+            .setOverrideDeadline(delayMs + 1500)
+        if (delayMs > 0) builder.setMinimumLatency(delayMs)
+        else builder.setMinimumLatency(0)
+        return scheduler.schedule(builder.build()) == JobScheduler.RESULT_SUCCESS
     }
 
     private fun publish(app: Context, widgetId: Int, token: Long) {

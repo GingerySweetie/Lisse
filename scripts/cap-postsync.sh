@@ -280,12 +280,17 @@ widget_block = """        <receiver
             </intent-filter>
         </activity>
 """
-src = re.sub(
-    r'\s*<receiver\b[^>]*ReaderWidgetProvider[\s\S]*?</receiver>\s*(?:<receiver\b[^>]*ReaderWidgetActionReceiver[\s\S]*?</receiver>\s*)?(?:<service\b[^>]*ReaderWidgetJobService[^/]*/>\s*)?<activity\b[^>]*ReaderWidgetConfigActivity[\s\S]*?(?:</activity>|/>)',
-    '\n',
-    src,
-    count=1,
-)
+def drop_named(xml, tag, name):
+    pattern = rf'\s*<{tag}\b[^>]*android:name="{re.escape(name)}"[^>]*/>'
+    xml = re.sub(pattern, '\n', xml)
+    pattern = rf'\s*<{tag}\b[^>]*android:name="{re.escape(name)}"[^>]*>[\s\S]*?</{tag}>'
+    return re.sub(pattern, '\n', xml)
+
+src = drop_named(src, 'receiver', 'com.gingery.wisteria.widget.ReaderWidgetProvider')
+src = drop_named(src, 'receiver', 'com.gingery.wisteria.widget.ReaderWidgetActionReceiver')
+src = drop_named(src, 'service', 'com.gingery.wisteria.widget.ReaderWidgetJobService')
+src = drop_named(src, 'activity', 'com.gingery.wisteria.widget.ReaderWidgetConfigActivity')
+src = re.sub(r'\s*</intent-filter>\s*</activity>\s*(?=<receiver\b[^>]*ReaderWidgetProvider|</application>)', '\n', src)
 src = re.sub(r'(\s*</application>)', '\n' + widget_block + r'\1', src, count=1)
 open(p, 'w').write(src)
 PY

@@ -170,6 +170,91 @@ object ReaderWidgetRenderer {
         return views
     }
 
+    fun planClick(context: Context, click: PendingClick): PendingClick {
+        if (click.hasTarget) return click
+        val store = ReaderWidgetStore(context)
+        val config = store.widgetConfig(click.widgetId)
+        if (click.action == ACTION_FONT_DOWN || click.action == ACTION_FONT_UP) {
+            val delta = if (click.action == ACTION_FONT_UP) 1 else -1
+            return click.copy(targetFont = (config.fontSize + delta).coerceIn(12, 28))
+        }
+        val delta = if (click.action == ACTION_NEXT) 1 else -1
+        val bookId = config.bookId ?: return click.copy(targetPosition = 0, targetSegment = 0)
+        val book = store.book(bookId) ?: return click.copy(targetPosition = 0, targetSegment = 0)
+        if (!store.hasBookFile(book)) {
+            return click.copy(
+                targetPosition = store.progress(bookId)?.position ?: book.lastPosition,
+                targetSegment = config.pdfSegment,
+            )
+        }
+        if (book.format == "pdf") {
+            val file = store.bookFile(book)
+            val pageCount = PdfPageRenderer.pageCount(file)
+            val currentPage = store.progress(bookId)?.position ?: book.lastPosition
+            val viewport = contentViewport(context, click.widgetId)
+            val segmentsForPage = { page: Int ->
+                PdfPageRenderer.segmentCount(
+                    file, page, config.pdfSegmented, config.cropMargins, viewport.first, viewport.second,
+                )
+            }
+            val current = PdfPager.clamp(
+                PdfCursor(currentPage, config.pdfSegment, segmentsForPage(currentPage)),
+                pageCount,
+                segmentsForPage,
+            )
+            val next = PdfPager.advance(current, pageCount, delta, segmentsForPage)
+            return click.copy(targetPosition = next.pageIndex, targetSegment = next.segmentIndex)
+        }
+        val content = store.readText(book) ?: return click.copy(targetPosition = config.textStart)
+        val viewport = contentViewport(context, click.widgetId)
+        val metrics = textMetrics(context, config.fontSize)
+        val start = TextPaginator.pageStartForOffset(
+            content,
+            store.progress(bookId)?.position ?: config.textStart,
+            viewport.first,
+            viewport.second,
+            metrics.fontPx,
+            metrics.linePx,
+            metrics.measurer,
+        )
+        val nextStart = if (delta >= 0) {
+            TextPaginator.nextPageStart(
+                content, start, viewport.first, viewport.second, metrics.fontPx, metrics.linePx, metrics.measurer,
+            )
+        } else {
+            TextPaginator.previousPageStart(
+                content, start, viewport.first, viewport.second, metrics.fontPx, metrics.linePx, metrics.measurer,
+            )
+        }
+        return click.copy(targetPosition = nextStart, targetSegment = 0)
+    }
+
+    fun commitClick(context: Context, click: PendingClick): String? {
+        val planned = if (click.hasTarget) click else planClick(context, click)
+        val store = ReaderWidgetStore(context)
+        val config = store.widgetConfig(planned.widgetId)
+        val bookId = config.bookId
+        val configs = mutableListOf<WidgetConfig>()
+        var progress: BookProgress? = null
+        if (planned.targetFont != null) {
+            configs.add(config.copy(fontSize = planned.targetFont))
+        } else if (!bookId.isNullOrBlank() && planned.targetPosition != null) {
+            val book = store.book(bookId)
+            val now = System.currentTimeMillis()
+            progress = BookProgress(bookId, planned.targetPosition, now)
+            if (book?.format == "pdf") {
+                configs.add(config.copy(pdfSegment = planned.targetSegment ?: 0))
+            } else {
+                configs.add(config.copy(textStart = planned.targetPosition))
+            }
+        }
+        store.commitClickState(planned.seq, progress, configs)
+        if (!bookId.isNullOrBlank() && planned.targetFont == null) {
+            reconcileBoundWidgets(context, bookId, planned.widgetId, pageChanged = true)
+        }
+        return bookId
+    }
+
     fun turn(context: Context, widgetId: Int, delta: Int): String? {
         val store = ReaderWidgetStore(context)
         val config = store.widgetConfig(widgetId)

@@ -5,12 +5,19 @@ data class PendingClick(
     val seq: Long,
     val widgetId: Int,
     val action: String,
-)
+    val targetPosition: Int? = null,
+    val targetSegment: Int? = null,
+    val targetFont: Int? = null,
+    val retries: Int = 0,
+) {
+    val hasTarget: Boolean
+        get() = targetPosition != null || targetFont != null
+}
 
 /**
- * Bounded durable click log. Clicks stay until [ack] so a process death
- * between dequeue and apply can replay them. [lastAppliedSeq] makes replay
- * skip operations that already landed.
+ * Durable click log. A click records an absolute target before progress
+ * changes, so crash recovery can re-apply the same target instead of
+ * turning the page again.
  */
 class ClickQueue(private val maxSize: Int = 32) {
     private val items = ArrayDeque<PendingClick>()
@@ -25,14 +32,18 @@ class ClickQueue(private val maxSize: Int = 32) {
     }
 
     @Synchronized
-    fun peek(): PendingClick? = items.firstOrNull { it.seq > lastAppliedSeq }
+    fun peek(): PendingClick? = items.firstOrNull()
+
+    @Synchronized
+    fun replace(updated: PendingClick) {
+        val index = items.indexOfFirst { it.seq == updated.seq }
+        if (index >= 0) items[index] = updated
+    }
 
     @Synchronized
     fun ack(seq: Long) {
         if (seq > lastAppliedSeq) lastAppliedSeq = seq
-        while (items.isNotEmpty() && items.first().seq <= lastAppliedSeq) {
-            items.removeFirst()
-        }
+        items.removeAll { it.seq <= lastAppliedSeq }
     }
 
     @Synchronized
@@ -49,8 +60,12 @@ class ClickQueue(private val maxSize: Int = 32) {
             if (item.seq > lastAppliedSeq) items.addLast(item)
         }
     }
+}
 
-    /** Simulate a crash after dequeue/apply started but before ack. */
-    @Synchronized
-    fun crashAfterPeek(): PendingClick? = peek()
+object RetryPolicy {
+    const val MAX_ATTEMPTS = 3
+
+    fun delayMs(attempt: Int): Long = 400L * attempt.coerceAtLeast(1)
+
+    fun shouldRetry(attempt: Int): Boolean = attempt < MAX_ATTEMPTS
 }

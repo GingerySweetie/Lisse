@@ -168,12 +168,42 @@ class ReaderWidgetLogicTest {
         assertEquals(3, queue.size())
         val remaining = queue.snapshot()
         assertEquals(listOf(1 to "NEXT", 2 to "PREV", 2 to "NEXT"), remaining.map { it.widgetId to it.action })
-        val first = queue.crashAfterPeek()
+        val first = queue.peek()
         assertEquals("NEXT", first?.action)
         assertEquals(3, queue.size())
         queue.ack(first!!.seq)
         assertEquals(2, queue.size())
         assertEquals("PREV", queue.peek()?.action)
+    }
+
+    @Test
+    fun crashAfterApplyBeforeAckReplaysAbsoluteTargetOnly() {
+        val queue = ClickQueue()
+        queue.offer(7, "NEXT", 1)
+        val planned = queue.peek()!!.copy(targetPosition = 4, targetSegment = 1)
+        queue.replace(planned)
+        // Crash after the absolute target is applied, before ack.
+        val recovered = ClickQueue()
+        recovered.restore(queue.snapshot(), 0)
+        val replay = recovered.peek()
+        assertEquals(4, replay?.targetPosition)
+        assertEquals(1, replay?.targetSegment)
+        recovered.ack(replay!!.seq)
+        assertEquals(0, recovered.size())
+        assertEquals(1, recovered.lastAppliedSeq)
+    }
+
+    @Test
+    fun persistentClickExceptionStopsAfterBoundedRetries() {
+        var attempts = 0
+        var retries = 0
+        while (RetryPolicy.shouldRetry(retries)) {
+            attempts += 1
+            retries += 1
+        }
+        assertEquals(RetryPolicy.MAX_ATTEMPTS, attempts)
+        assertTrue(RetryPolicy.delayMs(1) < RetryPolicy.delayMs(2))
+        assertFalse(RetryPolicy.shouldRetry(RetryPolicy.MAX_ATTEMPTS))
     }
 
     @Test

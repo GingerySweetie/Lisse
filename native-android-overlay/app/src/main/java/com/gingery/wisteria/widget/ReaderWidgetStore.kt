@@ -56,7 +56,39 @@ class ReaderWidgetStore(context: Context) {
 
     fun peekClick(): PendingClick? = locked { loadClickQueue().peek() }
 
+    fun saveClick(updated: PendingClick) = locked {
+        val queue = loadClickQueue()
+        queue.replace(updated)
+        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
+    }
+
     fun ackClick(seq: Long) = locked {
+        val queue = loadClickQueue()
+        queue.ack(seq)
+        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
+    }
+
+    fun commitClickState(
+        seq: Long,
+        progress: BookProgress?,
+        configs: List<WidgetConfig>,
+    ) = locked {
+        if (progress != null) {
+            val map = readProgressMap()
+            map[progress.bookId] = ProgressMerge.merge(map[progress.bookId], progress)
+            writeProgressMap(map)
+        }
+        val editor = prefs.edit()
+        for (config in configs) {
+            editor
+                .putString("book_${config.widgetId}", config.bookId)
+                .putInt("font_${config.widgetId}", config.fontSize.coerceIn(12, 28))
+                .putBoolean("pdfseg_${config.widgetId}", config.pdfSegmented)
+                .putBoolean("crop_${config.widgetId}", config.cropMargins)
+                .putInt("textstart_${config.widgetId}", config.textStart.coerceAtLeast(0))
+                .putInt("pdfsegidx_${config.widgetId}", config.pdfSegment.coerceAtLeast(0))
+        }
+        editor.apply()
         val queue = loadClickQueue()
         queue.ack(seq)
         writeClicks(queue.snapshot(), queue.lastAppliedSeq)
@@ -383,6 +415,10 @@ class ReaderWidgetStore(context: Context) {
                             seq = seq,
                             widgetId = o.getInt("widgetId"),
                             action = o.getString("action"),
+                            targetPosition = if (o.has("targetPosition")) o.getInt("targetPosition") else null,
+                            targetSegment = if (o.has("targetSegment")) o.getInt("targetSegment") else null,
+                            targetFont = if (o.has("targetFont")) o.getInt("targetFont") else null,
+                            retries = o.optInt("retries", 0),
                         ),
                     )
                 }
@@ -395,13 +431,16 @@ class ReaderWidgetStore(context: Context) {
     private fun writeClicks(clicks: List<PendingClick>, appliedSeq: Long) {
         val arr = JSONArray()
         for (click in clicks.takeLast(32)) {
-            arr.put(
-                JSONObject()
-                    .put("id", click.id)
-                    .put("seq", click.seq)
-                    .put("widgetId", click.widgetId)
-                    .put("action", click.action),
-            )
+            val row = JSONObject()
+                .put("id", click.id)
+                .put("seq", click.seq)
+                .put("widgetId", click.widgetId)
+                .put("action", click.action)
+                .put("retries", click.retries)
+            if (click.targetPosition != null) row.put("targetPosition", click.targetPosition)
+            if (click.targetSegment != null) row.put("targetSegment", click.targetSegment)
+            if (click.targetFont != null) row.put("targetFont", click.targetFont)
+            arr.put(row)
         }
         atomicWrite(clicksFile, arr.toString())
         prefs.edit().putLong(KEY_CLICK_APPLIED, appliedSeq).apply()
