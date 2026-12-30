@@ -43,15 +43,27 @@ export function textContentRevision(content: string, stored?: string): string {
   return `t:${content.length}:${hashText(content)}`;
 }
 
-export function pdfContentRevision(
-  size: number,
-  head: Uint8Array,
-  tail: Uint8Array,
-  stored?: string,
-): string {
-  const computed = `p:${size}:${hashBytes(head)}:${hashBytes(tail)}`;
-  if (stored && stored.startsWith('p:') && stored === computed) return stored;
-  return computed;
+export function pdfImportRevision(bookId: string, createdAt: number, size: number): string {
+  return `p:${bookId}:${createdAt}:${size}`;
+}
+
+export function pdfDigestRevision(size: number, digest: string): string {
+  return `psha:${size}:${digest}`;
+}
+
+export async function digestBlob(
+  blob: Blob,
+  sliceSize = 192 * 1024,
+): Promise<string> {
+  let hash = 2166136261;
+  for (let offset = 0; offset < blob.size; offset += sliceSize) {
+    const bytes = new Uint8Array(await blob.slice(offset, Math.min(blob.size, offset + sliceSize)).arrayBuffer());
+    for (let i = 0; i < bytes.length; i++) {
+      hash ^= bytes[i]!;
+      hash = Math.imul(hash, 16777619);
+    }
+  }
+  return (hash >>> 0).toString(16);
 }
 
 export function bookRevision(updatedAt: number, size: number): string {
@@ -63,7 +75,7 @@ export function shouldExportBook(
   revision: string,
   cache: { revision: string; tooLarge: boolean } | undefined,
   bytes: number,
-  maxBytes = 32 * 1024 * 1024,
+  maxBytes = 96 * 1024 * 1024,
 ): boolean {
   if (bytes > maxBytes) {
     return !(cache?.tooLarge && cache.revision === revision);

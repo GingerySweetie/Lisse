@@ -9,7 +9,9 @@ import {
   catalogFromBooks,
   mergeProgress,
   OpenEventConsumer,
-  pdfContentRevision,
+  digestBlob,
+  pdfDigestRevision,
+  pdfImportRevision,
   progressPayload,
   SerialQueue,
   shouldExportBook,
@@ -102,29 +104,46 @@ test('page turns keep the same content revision so widgets do not re-export', ()
   assert.notEqual(afterTurnUpdatedAt, 12);
 });
 
-test('same-size content replacement changes revision and exports again', () => {
+test('same-size content replacement changes revision and exports again', async () => {
   const first = textContentRevision('abcd');
   const second = textContentRevision('abce');
   assert.equal(first.split(':')[1], second.split(':')[1]);
   assert.notEqual(first, second);
   assert.equal(shouldExportBook(second, { revision: first, tooLarge: false }, 4), true);
 
-  const head = new Uint8Array([1, 2, 3, 4]);
-  const tailA = new Uint8Array([9, 9, 9, 9]);
-  const tailB = new Uint8Array([8, 8, 8, 8]);
-  const pdfA = pdfContentRevision(100, head, tailA);
-  const pdfB = pdfContentRevision(100, head, tailB);
-  assert.notEqual(pdfA, pdfB);
-  assert.equal(shouldExportBook(pdfB, { revision: pdfA, tooLarge: false }, 100), true);
+  const head = new Uint8Array(64 * 1024).fill(1);
+  const tail = new Uint8Array(64 * 1024).fill(9);
+  const middleA = new Uint8Array(32).fill(3);
+  const middleB = new Uint8Array(32).fill(4);
+  const pdfA = new Blob([head, middleA, tail]);
+  const pdfB = new Blob([head, middleB, tail]);
+  assert.equal(pdfA.size, pdfB.size);
+  const digestA = await digestBlob(pdfA);
+  const digestB = await digestBlob(pdfB);
+  assert.notEqual(digestA, digestB);
+  const revA = pdfDigestRevision(pdfA.size, digestA);
+  const revB = pdfDigestRevision(pdfB.size, digestB);
+  assert.equal(shouldExportBook(revB, { revision: revA, tooLarge: false }, pdfB.size), true);
+  assert.equal(pdfImportRevision('pdf1', 10, pdfA.size), 'p:pdf1:10:' + pdfA.size);
 });
 
 test('oversize status is not rewritten on every sync', () => {
   const revision = textContentRevision('太大');
   assert.equal(
-    shouldExportBook(revision, { revision, tooLarge: true }, 40 * 1024 * 1024),
+    shouldExportBook(revision, { revision, tooLarge: true }, 100 * 1024 * 1024),
     false,
   );
+  assert.equal(shouldExportBook(revision, undefined, 100 * 1024 * 1024), true);
+});
+
+test('cache budget accepts scanned textbooks under 96MB and rejects larger files', () => {
+  const revision = pdfImportRevision('scan', 1, 40 * 1024 * 1024);
   assert.equal(shouldExportBook(revision, undefined, 40 * 1024 * 1024), true);
+  assert.equal(
+    shouldExportBook(revision, { revision, tooLarge: false }, 40 * 1024 * 1024),
+    false,
+  );
+  assert.equal(shouldExportBook(revision, undefined, 100 * 1024 * 1024), true);
 });
 
 test('delayed older progress push cannot beat a newer local write', () => {

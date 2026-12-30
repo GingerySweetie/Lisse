@@ -1,5 +1,7 @@
 package com.gingery.wisteria.widget
 
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
 import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -13,6 +15,7 @@ object ReaderWidgetUpdater {
     private val workExecutor = Executors.newSingleThreadExecutor()
     private val draining = AtomicBoolean(false)
     private val dirty = AtomicBoolean(false)
+    private const val JOB_ID = 24101
 
     fun updateAll(context: Context) {
         val app = context.applicationContext
@@ -26,7 +29,9 @@ object ReaderWidgetUpdater {
     fun update(context: Context, widgetIds: IntArray) {
         val app = context.applicationContext
         workExecutor.execute {
-            for (id in widgetIds) publish(app, id, generation.next(id))
+            for (id in widgetIds) {
+                if (WidgetIds.owned(app, id)) publish(app, id, generation.next(id))
+            }
         }
     }
 
@@ -40,6 +45,7 @@ object ReaderWidgetUpdater {
 
     fun resize(context: Context, widgetId: Int) {
         val app = context.applicationContext
+        if (!WidgetIds.owned(app, widgetId)) return
         workExecutor.execute {
             val store = ReaderWidgetStore(app)
             val bookId = store.widgetConfig(widgetId).bookId
@@ -71,39 +77,59 @@ object ReaderWidgetUpdater {
         val app = context.applicationContext
         persistExecutor.execute {
             try {
-                ReaderWidgetStore(app).enqueueClick(widgetId, action)
+                if (WidgetIds.owned(app, widgetId)) {
+                    ReaderWidgetStore(app).enqueueClick(widgetId, action)
+                }
             } finally {
                 pending.finish()
             }
-            drain(app)
+            scheduleDrain(app)
         }
     }
 
     fun drain(context: Context) {
+        scheduleDrain(context.applicationContext)
+    }
+
+    fun drainNow(context: Context) {
         val app = context.applicationContext
         if (!draining.compareAndSet(false, true)) {
             dirty.set(true)
             return
         }
-        workExecutor.execute {
-            try {
-                do {
-                    dirty.set(false)
-                    applyClicks(app)
-                } while (dirty.get())
-            } finally {
-                draining.set(false)
-                if (dirty.get()) drain(app)
-            }
+        try {
+            do {
+                dirty.set(false)
+                applyClicks(app)
+            } while (dirty.get() || ReaderWidgetStore(app).peekClick() != null)
+        } finally {
+            draining.set(false)
+            if (dirty.get() || ReaderWidgetStore(app).peekClick() != null) scheduleDrain(app)
         }
     }
 
+    private fun scheduleDrain(app: Context) {
+        val scheduler = app.getSystemService(JobScheduler::class.java)
+        if (scheduler != null) {
+            val job = JobInfo.Builder(JOB_ID, ComponentName(app, ReaderWidgetJobService::class.java))
+                .setMinimumLatency(0)
+                .setOverrideDeadline(1500)
+                .build()
+            scheduler.schedule(job)
+        }
+        workExecutor.execute { drainNow(app) }
+    }
+
     private fun applyClicks(app: Context) {
-        val clicks = ReaderWidgetStore(app).drainClicks()
-        if (clicks.isEmpty()) return
+        val store = ReaderWidgetStore(app)
         val touched = linkedSetOf<Int>()
-        for (click in clicks) {
+        while (true) {
+            val click = store.peekClick() ?: break
             try {
+                if (!WidgetIds.owned(app, click.widgetId)) {
+                    store.ackClick(click.seq)
+                    continue
+                }
                 val bookId = when (click.action) {
                     ReaderWidgetRenderer.ACTION_PREV ->
                         ReaderWidgetRenderer.turn(app, click.widgetId, -1)
@@ -111,20 +137,22 @@ object ReaderWidgetUpdater {
                         ReaderWidgetRenderer.turn(app, click.widgetId, 1)
                     ReaderWidgetRenderer.ACTION_FONT_DOWN -> {
                         ReaderWidgetRenderer.bumpFont(app, click.widgetId, -1)
-                        ReaderWidgetStore(app).widgetConfig(click.widgetId).bookId
+                        store.widgetConfig(click.widgetId).bookId
                     }
                     ReaderWidgetRenderer.ACTION_FONT_UP -> {
                         ReaderWidgetRenderer.bumpFont(app, click.widgetId, 1)
-                        ReaderWidgetStore(app).widgetConfig(click.widgetId).bookId
+                        store.widgetConfig(click.widgetId).bookId
                     }
                     else -> null
                 }
+                store.ackClick(click.seq)
                 if (!bookId.isNullOrBlank()) {
-                    touched.addAll(ReaderWidgetStore(app).widgetIdsForBook(bookId))
+                    touched.addAll(store.widgetIdsForBook(bookId))
                 }
                 touched.add(click.widgetId)
             } catch (_: Exception) {
-                touched.add(click.widgetId)
+                // Leave the click queued so a later drain can retry.
+                break
             }
         }
         for (id in touched) publish(app, id, generation.next(id))

@@ -315,7 +315,7 @@ export async function updateBookmarkName(
 export async function createPdfBook(file: File, title: string, author: string) {
   return db.transaction('rw', db.books, db.pdfFiles, async () => {
     const book = await createBook({ title, author, content: '', format: 'pdf', toc: [] });
-    const contentRevision = `p:${book.createdAt}:${file.size}`;
+    const contentRevision = `p:${book.id}:${book.createdAt}:${file.size}`;
     await db.books.update(book.id, { contentRevision });
     await db.pdfFiles.add({ bookId: book.id, file });
     return { ...book, contentRevision };

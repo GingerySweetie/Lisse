@@ -26,23 +26,7 @@ class ReaderWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action
-        val widgetId = intent.getIntExtra(
-            ReaderWidgetRenderer.EXTRA_WIDGET_ID,
-            intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID),
-        )
-        when (action) {
-            ReaderWidgetRenderer.ACTION_PREV,
-            ReaderWidgetRenderer.ACTION_NEXT,
-            ReaderWidgetRenderer.ACTION_FONT_DOWN,
-            ReaderWidgetRenderer.ACTION_FONT_UP,
-            -> {
-                if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    val pending = goAsync()
-                    ReaderWidgetUpdater.acceptClick(context, widgetId, action, pending)
-                    return
-                }
-            }
+        when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             -> {

@@ -30,6 +30,13 @@ class ReaderWidgetConfigActivity : Activity() {
             finish()
             return
         }
+        if (intent?.action != null &&
+            intent.action != AppWidgetManager.ACTION_APPWIDGET_CONFIGURE &&
+            intent.action != Intent.ACTION_MAIN
+        ) {
+            finish()
+            return
+        }
         setContentView(R.layout.reader_widget_config)
         val store = ReaderWidgetStore(this)
         val books = store.catalog().filter { it.format != "dict" }

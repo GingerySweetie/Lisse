@@ -252,22 +252,41 @@ widget_block = """        <receiver
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="com.gingery.wisteria.widget.PREV" />
-                <action android:name="com.gingery.wisteria.widget.NEXT" />
-                <action android:name="com.gingery.wisteria.widget.FONT_DOWN" />
-                <action android:name="com.gingery.wisteria.widget.FONT_UP" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/reader_widget_info" />
         </receiver>
+        <receiver
+            android:name="com.gingery.wisteria.widget.ReaderWidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.gingery.wisteria.widget.PREV" />
+                <action android:name="com.gingery.wisteria.widget.NEXT" />
+                <action android:name="com.gingery.wisteria.widget.FONT_DOWN" />
+                <action android:name="com.gingery.wisteria.widget.FONT_UP" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name="com.gingery.wisteria.widget.ReaderWidgetJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
         <activity
             android:name="com.gingery.wisteria.widget.ReaderWidgetConfigActivity"
-            android:exported="false"
-            android:theme="@android:style/Theme.DeviceDefault.Light" />
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
 """
-if "ReaderWidgetProvider" not in src:
-    src = re.sub(r'(\s*</application>)', '\n' + widget_block + r'\1', src, count=1)
+src = re.sub(
+    r'\s*<receiver\b[^>]*ReaderWidgetProvider[\s\S]*?</receiver>\s*(?:<receiver\b[^>]*ReaderWidgetActionReceiver[\s\S]*?</receiver>\s*)?(?:<service\b[^>]*ReaderWidgetJobService[^/]*/>\s*)?<activity\b[^>]*ReaderWidgetConfigActivity[\s\S]*?(?:</activity>|/>)',
+    '\n',
+    src,
+    count=1,
+)
+src = re.sub(r'(\s*</application>)', '\n' + widget_block + r'\1', src, count=1)
 open(p, 'w').write(src)
 PY
 
@@ -419,6 +438,8 @@ EXPECTED=(
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ReaderKeysPlugin.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ReaderWidgetPlugin.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetProvider.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetActionReceiver.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetJobService.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetConfigActivity.kt"
   "$ANDROID_DIR/app/src/main/res/xml/reader_widget_info.xml"
   "$ANDROID_DIR/app/src/main/res/layout/reader_widget.xml"

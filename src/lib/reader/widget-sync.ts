@@ -8,8 +8,9 @@ import ReaderWidget, {
 } from '../native/reader-widget';
 import {
   catalogFromBooks,
+  digestBlob,
   mergeProgress,
-  pdfContentRevision,
+  pdfDigestRevision,
   progressPayload,
   SerialQueue,
   shouldExportBook,
@@ -21,28 +22,24 @@ export {
   mergeProgress,
   shouldExportBook,
   textContentRevision,
-  pdfContentRevision,
+  pdfDigestRevision,
 };
 
 const progressQueue = new SerialQueue();
 let inflight: Promise<void> | null = null;
 let queuedExtra: string[] | null = null;
 
-async function sliceBytes(blob: Blob, start: number, end: number): Promise<Uint8Array> {
-  return new Uint8Array(await blob.slice(start, end).arrayBuffer());
-}
-
 export async function revisionForBook(bookId: string): Promise<string | null> {
   const book = await db.books.get(bookId);
   if (!book || book.format === 'dict') return null;
   if (book.format === 'pdf') {
+    if (book.contentRevision) return book.contentRevision;
     const record = await db.pdfFiles.get(bookId);
     if (!record) return null;
-    const size = record.file.size;
-    const head = await sliceBytes(record.file, 0, Math.min(size, 64 * 1024));
-    const tailStart = Math.max(0, size - 64 * 1024);
-    const tail = await sliceBytes(record.file, tailStart, size);
-    return pdfContentRevision(size, head, tail, book.contentRevision);
+    const digest = await digestBlob(record.file);
+    const revision = pdfDigestRevision(record.file.size, digest);
+    await db.books.update(bookId, { contentRevision: revision });
+    return revision;
   }
   return textContentRevision(book.content ?? '', book.contentRevision);
 }
@@ -124,10 +121,7 @@ export async function exportBook(
     const record = await db.pdfFiles.get(bookId);
     if (!record) return;
     const size = record.file.size;
-    const revision = (await revisionForBook(bookId)) ?? pdfContentRevision(size, new Uint8Array(), new Uint8Array());
-    if (book.contentRevision !== revision) {
-      await db.books.update(bookId, { contentRevision: revision });
-    }
+    const revision = (await revisionForBook(bookId)) ?? pdfDigestRevision(size, '0');
     if (!shouldExportBook(revision, cache, size, maxBytes)) return;
     if (size > maxBytes) {
       await ReaderWidget.beginWrite({

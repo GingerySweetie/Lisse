@@ -161,13 +161,29 @@ class ReaderWidgetLogicTest {
     @Test
     fun clickQueueKeepsRapidTapsOrderedAndBoundsOverflow() {
         val queue = ClickQueue(3)
-        queue.offer(1, "NEXT")
-        queue.offer(1, "NEXT")
-        queue.offer(2, "PREV")
-        queue.offer(2, "NEXT")
+        queue.offer(1, "NEXT", 1)
+        queue.offer(1, "NEXT", 2)
+        queue.offer(2, "PREV", 3)
+        queue.offer(2, "NEXT", 4)
         assertEquals(3, queue.size())
-        val drained = queue.drain()
-        assertEquals(listOf(1 to "NEXT", 2 to "PREV", 2 to "NEXT"), drained.map { it.widgetId to it.action })
-        assertEquals(0, queue.size())
+        val remaining = queue.snapshot()
+        assertEquals(listOf(1 to "NEXT", 2 to "PREV", 2 to "NEXT"), remaining.map { it.widgetId to it.action })
+        val first = queue.crashAfterPeek()
+        assertEquals("NEXT", first?.action)
+        assertEquals(3, queue.size())
+        queue.ack(first!!.seq)
+        assertEquals(2, queue.size())
+        assertEquals("PREV", queue.peek()?.action)
+    }
+
+    @Test
+    fun cacheBudgetAllowsLargeLocalPdfWithinNinetySixMegabytes() {
+        assertEquals(96L * 1024L * 1024L, BookCache.DEFAULT_MAX_BYTES)
+        val entries = listOf(
+            CacheEntry("scan", 40L * 1024L * 1024L, 1, true),
+            CacheEntry("old", 60L * 1024L * 1024L, 2, false),
+        )
+        val victims = BookCache.evict(entries, BookCache.DEFAULT_MAX_BYTES)
+        assertEquals(listOf("old"), victims)
     }
 }

@@ -69,7 +69,7 @@ export function readerWidgetAvailable(): boolean {
 
 export { bytesToBase64 } from '../reader/widget-model';
 
-export const MAX_WIDGET_BOOK_BYTES = 32 * 1024 * 1024;
+export const MAX_WIDGET_BOOK_BYTES = 96 * 1024 * 1024;
 
 export async function writeWidgetFile(
   bookId: string,

@@ -66,7 +66,7 @@ object ReaderWidgetRenderer {
             showMessage(
                 views,
                 book.title,
-                "这本书太大，无法放到小组件",
+                "这本书超过小组件缓存上限（96MB）",
                 showPdf = false,
                 showText = true,
             )
@@ -313,7 +313,7 @@ object ReaderWidgetRenderer {
     }
 
     private fun broadcast(context: Context, action: String, widgetId: Int, salt: Int): PendingIntent {
-        val intent = Intent(context, ReaderWidgetProvider::class.java).apply {
+        val intent = Intent(context, ReaderWidgetActionReceiver::class.java).apply {
             this.action = action
             putExtra(EXTRA_WIDGET_ID, widgetId)
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)

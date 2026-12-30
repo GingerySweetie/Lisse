@@ -47,16 +47,19 @@ class ReaderWidgetStore(context: Context) {
     private val clicksFile = File(rootDir, "clicks.json")
 
     fun enqueueClick(widgetId: Int, action: String) = locked {
-        val queue = ClickQueue()
-        queue.restore(readClicks())
-        queue.offer(widgetId, action)
-        writeClicks(queue.snapshot())
+        val queue = loadClickQueue()
+        val seq = prefs.getLong(KEY_CLICK_SEQ, 0L) + 1L
+        prefs.edit().putLong(KEY_CLICK_SEQ, seq).apply()
+        queue.offer(widgetId, action, seq)
+        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
     }
 
-    fun drainClicks(): List<PendingClick> = locked {
-        val clicks = readClicks()
-        writeClicks(emptyList())
-        clicks
+    fun peekClick(): PendingClick? = locked { loadClickQueue().peek() }
+
+    fun ackClick(seq: Long) = locked {
+        val queue = loadClickQueue()
+        queue.ack(seq)
+        writeClicks(queue.snapshot(), queue.lastAppliedSeq)
     }
 
     fun catalog(): List<CatalogBook> = locked { readCatalog() }
@@ -360,6 +363,12 @@ class ReaderWidgetStore(context: Context) {
         }
     }
 
+    private fun loadClickQueue(): ClickQueue {
+        val queue = ClickQueue()
+        queue.restore(readClicks(), prefs.getLong(KEY_CLICK_APPLIED, 0L))
+        return queue
+    }
+
     private fun readClicks(): List<PendingClick> {
         if (!clicksFile.exists()) return emptyList()
         return try {
@@ -367,7 +376,15 @@ class ReaderWidgetStore(context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    add(PendingClick(o.getInt("widgetId"), o.getString("action")))
+                    val seq = o.optLong("seq", (i + 1).toLong())
+                    add(
+                        PendingClick(
+                            id = o.optString("id", "$seq"),
+                            seq = seq,
+                            widgetId = o.getInt("widgetId"),
+                            action = o.getString("action"),
+                        ),
+                    )
                 }
             }
         } catch (_: Exception) {
@@ -375,12 +392,19 @@ class ReaderWidgetStore(context: Context) {
         }
     }
 
-    private fun writeClicks(clicks: List<PendingClick>) {
+    private fun writeClicks(clicks: List<PendingClick>, appliedSeq: Long) {
         val arr = JSONArray()
         for (click in clicks.takeLast(32)) {
-            arr.put(JSONObject().put("widgetId", click.widgetId).put("action", click.action))
+            arr.put(
+                JSONObject()
+                    .put("id", click.id)
+                    .put("seq", click.seq)
+                    .put("widgetId", click.widgetId)
+                    .put("action", click.action),
+            )
         }
         atomicWrite(clicksFile, arr.toString())
+        prefs.edit().putLong(KEY_CLICK_APPLIED, appliedSeq).apply()
     }
 
     private fun atomicWrite(file: File, text: String) {
@@ -423,7 +447,9 @@ class ReaderWidgetStore(context: Context) {
 
     companion object {
         const val PREFS = "reader_widget"
-        const val MAX_BOOK_BYTES = 32L * 1024L * 1024L
+        const val MAX_BOOK_BYTES = BookCache.DEFAULT_MAX_BYTES
+        private const val KEY_CLICK_SEQ = "click_seq"
+        private const val KEY_CLICK_APPLIED = "click_applied"
         private val LOCK = Any()
         private val sessions = mutableMapOf<String, WriteSession>()
 

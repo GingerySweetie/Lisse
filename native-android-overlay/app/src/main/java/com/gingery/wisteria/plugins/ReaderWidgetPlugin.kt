@@ -194,7 +194,17 @@ class ReaderWidgetPlugin : Plugin() {
         }
         val store = ReaderWidgetStore(context)
         val widgetId = intent.getIntExtra(ReaderWidgetRenderer.EXTRA_WIDGET_ID, -1)
+        if (action == ReaderWidgetRenderer.ACTION_OPEN && widgetId >= 0 &&
+            !com.gingery.wisteria.widget.WidgetIds.owned(context, widgetId)
+        ) {
+            return null
+        }
         val config = if (widgetId >= 0) store.widgetConfig(widgetId) else null
+        if (action == ReaderWidgetRenderer.ACTION_OPEN && config?.bookId != null &&
+            !bookId.isNullOrBlank() && bookId != config.bookId && prepare.isNullOrBlank()
+        ) {
+            return null
+        }
         val resolvedId = bookId ?: config?.bookId
         if (resolvedId.isNullOrBlank()) {
             val payload = JSObject()
