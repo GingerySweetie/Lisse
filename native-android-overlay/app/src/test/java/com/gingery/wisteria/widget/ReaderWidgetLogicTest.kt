@@ -137,6 +137,16 @@ class ReaderWidgetLogicTest {
     }
 
     @Test
+    fun nearFullscreenPdfRetainsMoreResolutionWithinBudget() {
+        val size = PdfLayout.cappedViewport(1080, 1800)
+        assertTrue(size.width > 720)
+        assertTrue(size.height > 1200)
+        assertTrue(size.width * size.height * 2 <= PdfLayout.MAX_BITMAP_BYTES)
+        assertTrue(kotlin.math.abs(size.width.toFloat() / size.height - 0.6f) < 0.01f)
+        assertEquals(PdfLayout.Size(320, 480), PdfLayout.cappedViewport(320, 480))
+    }
+
+    @Test
     fun pdfPagerBackwardUsesPreviousPageSegmentCount() {
         val segments = mapOf(0 to 2, 1 to 4, 2 to 1)
         val start = PdfCursor(1, 0, 4)
