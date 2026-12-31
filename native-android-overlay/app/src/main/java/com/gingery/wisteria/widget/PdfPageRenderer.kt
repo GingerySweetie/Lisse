@@ -1,7 +1,6 @@
 package com.gingery.wisteria.widget
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
@@ -115,34 +114,35 @@ object PdfPageRenderer {
                     )
                     val cursor = PdfCursor(pageNo, segmentIndex.coerceIn(0, segments - 1), segments)
                     val slice = BitmapCrop.segmentRect(bounds, cursor.segmentIndex, segments)
-                    val cropped = Bitmap.createBitmap(full, slice.left, slice.top, slice.width, slice.height)
-                    if (cropped !== full) full.recycle()
-
-                    val fitted = fit(cropped, viewportWidth, viewportHeight)
-                    if (fitted !== cropped) cropped.recycle()
+                    full.recycle()
+                    // Render the selected region directly from the PDF at output resolution.
+                    val canvasSize = PdfLayout.cappedViewport(viewportWidth, viewportHeight)
+                    val scale = minOf(
+                        canvasSize.width.toFloat() / slice.width,
+                        canvasSize.height.toFloat() / slice.height,
+                    )
+                    val matrix = android.graphics.Matrix().apply {
+                        setScale(scale * source.width / page.width, scale * source.height / page.height)
+                        postTranslate(
+                            (canvasSize.width - slice.width * scale) / 2f - slice.left * scale,
+                            -slice.top * scale,
+                        )
+                    }
+                    val rendered = Bitmap.createBitmap(canvasSize.width, canvasSize.height, Bitmap.Config.ARGB_8888)
+                    val fitted = try {
+                        rendered.eraseColor(Color.WHITE)
+                        val left = ((canvasSize.width - slice.width * scale) / 2f).toInt().coerceAtLeast(0)
+                        val right = kotlin.math.ceil(left + slice.width * scale).toInt().coerceIn(left + 1, canvasSize.width)
+                        val bottom = kotlin.math.ceil(slice.height * scale).toInt().coerceIn(1, canvasSize.height)
+                        page.render(rendered, android.graphics.Rect(left, 0, right, bottom), matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        rendered.copy(Bitmap.Config.RGB_565, false)
+                    } finally {
+                        rendered.recycle()
+                    }
                     return PdfRenderResult(fitted, count, cursor)
                 }
             }
         }
     }
 
-    private fun fit(src: Bitmap, viewportWidth: Int, viewportHeight: Int): Bitmap {
-        val canvasSize = PdfLayout.cappedViewport(viewportWidth, viewportHeight)
-        val scale = minOf(
-            canvasSize.width.toFloat() / src.width.coerceAtLeast(1),
-            canvasSize.height.toFloat() / src.height.coerceAtLeast(1),
-            1f,
-        )
-        val w = (src.width * scale).toInt().coerceAtLeast(1)
-        val h = (src.height * scale).toInt().coerceAtLeast(1)
-        val out = Bitmap.createBitmap(canvasSize.width, canvasSize.height, Bitmap.Config.RGB_565)
-        out.eraseColor(Color.WHITE)
-        val canvas = Canvas(out)
-        val left = ((out.width - w) / 2f)
-        val top = ((out.height - h) / 2f)
-        val scaled = if (w == src.width && h == src.height) src else Bitmap.createScaledBitmap(src, w, h, true)
-        canvas.drawBitmap(scaled, left, top, null)
-        if (scaled !== src && scaled !== out) scaled.recycle()
-        return out
-    }
 }
