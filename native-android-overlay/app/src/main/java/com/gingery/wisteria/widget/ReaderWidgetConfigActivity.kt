@@ -101,7 +101,6 @@ class ReaderWidgetConfigActivity : Activity() {
                     pdfSegment = 0,
                 ),
             )
-            store.putProgress(BookProgress(book.id, progress, System.currentTimeMillis()))
             if (!store.hasBookFile(book)) {
                 val launch = Intent(this, MainActivity::class.java).apply {
                     action = ReaderWidgetRenderer.ACTION_OPEN
