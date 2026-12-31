@@ -547,7 +547,7 @@ function ChatContent({ conversation, globalRipple }: {
       : undefined;
 
     try {
-      await sendMessage({
+      const firstTurn = await sendMessage({
         conversation: conv,
         endpoint: ep,
         model: sendModel ?? model ?? '',
@@ -584,6 +584,8 @@ function ChatContent({ conversation, globalRipple }: {
         const otherPersonas = personas.filter(
           (p) => allIds.includes(p.id) && p.id !== personaId,
         );
+        // React's conversation snapshot still points to the pre-send leaf.
+        let relayParentId = firstTurn.assistantMessage.id;
         for (const speaker of otherPersonas) {
           if (controller.signal.aborted) break;
           const override = conv.personaModels?.[speaker.id];
@@ -596,8 +598,8 @@ function ChatContent({ conversation, globalRipple }: {
           );
           streamUi.beginTurn();
           const speakerClawd = trackClawd(speaker.id);
-          await letPersonaSpeak({
-            conversation: conv,
+          const reply = await letPersonaSpeak({
+            conversation: { ...conv, currentLeafId: relayParentId },
             endpoint: epToUse,
             model: modelToUse,
             persona: speaker,
@@ -613,6 +615,7 @@ function ChatContent({ conversation, globalRipple }: {
               streamUi.appendThinking(assistantId, delta);
             },
           });
+          relayParentId = reply.id;
           streamUi.flushNow();
           speakerClawd.end();
           streamUi.reset();
