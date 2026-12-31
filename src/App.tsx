@@ -13,6 +13,7 @@ import UpdateBanner from './components/UpdateBanner';
 import DataHealthBanner from './components/DataHealthBanner';
 import ExportJobBanner from './components/ExportJobBanner';
 import ShareReceiver from './components/ShareReceiver';
+import ReaderWidgetBridge from './components/ReaderWidgetBridge';
 import BillReceiver from './components/BillReceiver';
 import HomePage from './pages/Home';
 
@@ -99,6 +100,7 @@ export default function App() {
     <BrowserRouter>
       <WorkshopReceiver />
       <ShareReceiver />
+      <ReaderWidgetBridge />
       <BillReceiver />
       <Routes>
         <Route element={<Layout />}>

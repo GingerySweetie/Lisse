@@ -37,6 +37,10 @@ export async function createBook(input: NewBookInput): Promise<Book> {
     totalChars: (format === 'dict' || format === 'pdf') ? (input.entryCount ?? 0) : input.content.length,
     lastPosition: 0,
     toc: input.toc ?? extractToc(input.content, format),
+    contentRevision:
+      format === 'pdf'
+        ? `p:${now}:0`
+        : `t:${input.content.length}:${now}`,
     createdAt: now,
     updatedAt: now,
   };
@@ -45,6 +49,7 @@ export async function createBook(input: NewBookInput): Promise<Book> {
   } catch (err) {
     throw new Error(formatStorageError(err), { cause: err });
   }
+  void import('./reader/widget-sync').then((m) => m.syncReaderWidgets()).catch(() => {});
   return book;
 }
 
@@ -310,7 +315,12 @@ export async function updateBookmarkName(
 export async function createPdfBook(file: File, title: string, author: string) {
   return db.transaction('rw', db.books, db.pdfFiles, async () => {
     const book = await createBook({ title, author, content: '', format: 'pdf', toc: [] });
+    const contentRevision = `p:${book.id}:${book.createdAt}:${file.size}`;
+    await db.books.update(book.id, { contentRevision });
     await db.pdfFiles.add({ bookId: book.id, file });
+    return { ...book, contentRevision };
+  }).then((book) => {
+    void import('./reader/widget-sync').then((m) => m.syncReaderWidgets()).catch(() => {});
     return book;
   });
 }
@@ -335,6 +345,7 @@ export async function deleteBook(id: string): Promise<void> {
       await db.books.delete(id);
     },
   );
+  void import('./reader/widget-sync').then((m) => m.dropWidgetBook(id).then(() => m.syncReaderWidgets())).catch(() => {});
 }
 
 export async function getBookConversation(book: Book): Promise<Conversation> {
@@ -357,10 +368,16 @@ export async function updateReadingPosition(
   bookId: string,
   position: number,
 ): Promise<void> {
-  await db.books.update(bookId, {
-    lastPosition: Math.max(0, position),
-    updatedAt: Date.now(),
-  });
+  const updatedAt = Date.now();
+  const nextPosition = Math.max(0, position);
+  void import('./reader/widget-sync')
+    .then((m) => m.applyLocalProgress(bookId, nextPosition, updatedAt))
+    .catch(async () => {
+      await db.books.update(bookId, {
+        lastPosition: nextPosition,
+        updatedAt,
+      });
+    });
 }
 
 /** Extract ~400 chars on either side of an anchor position. */

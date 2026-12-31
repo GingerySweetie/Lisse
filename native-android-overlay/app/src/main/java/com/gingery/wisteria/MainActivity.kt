@@ -14,6 +14,7 @@ import com.gingery.wisteria.plugins.FileSaverPlugin
 import com.gingery.wisteria.plugins.InAppBrowserPlugin
 import com.gingery.wisteria.plugins.LauncherIconPlugin
 import com.gingery.wisteria.plugins.ReaderKeysPlugin
+import com.gingery.wisteria.plugins.ReaderWidgetPlugin
 import com.gingery.wisteria.plugins.ShareIntentPlugin
 import com.gingery.wisteria.plugins.SleepEstimatePlugin
 import com.gingery.wisteria.plugins.StepCounterPlugin
@@ -33,6 +34,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(SystemBarsPlugin::class.java)
         registerPlugin(LauncherIconPlugin::class.java)
         registerPlugin(ReaderKeysPlugin::class.java)
+        registerPlugin(ReaderWidgetPlugin::class.java)
         registerPlugin(ChatGptAuthPlugin::class.java)
         super.onCreate(savedInstanceState)
 
@@ -79,6 +81,10 @@ class MainActivity : BridgeActivity() {
         val instance = bridge.getPlugin("ShareIntent")?.instance
         if (instance is ShareIntentPlugin) {
             instance.handleNewIntent(intent)
+        }
+        val widget = bridge.getPlugin("ReaderWidget")?.instance
+        if (widget is ReaderWidgetPlugin) {
+            widget.handleNewIntent(intent)
         }
     }
 }

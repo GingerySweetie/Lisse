@@ -118,6 +118,13 @@ if ! grep -q 'android.permission.ACCESS_NETWORK_STATE' "$MANIFEST"; then
     "$MANIFEST"
   rm -f "$MANIFEST.bak"
 fi
+if ! grep -q 'android.permission.RECEIVE_BOOT_COMPLETED' "$MANIFEST"; then
+  echo "[postsync] adding RECEIVE_BOOT_COMPLETED permission"
+  sed -i.bak \
+    's|<application|<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <application|' \
+    "$MANIFEST"
+  rm -f "$MANIFEST.bak"
+fi
 if ! grep -q 'android.permission.POST_NOTIFICATIONS' "$MANIFEST"; then
   echo "[postsync] adding POST_NOTIFICATIONS permission"
   sed -i.bak \
@@ -230,6 +237,61 @@ if 'windowLayoutInDisplayCutoutMode' not in src:
         flags=re.DOTALL,
     )
 
+open(p, 'w').write(src)
+PY
+
+python3 - "$MANIFEST" << 'PY'
+import sys, re
+p = sys.argv[1]
+src = open(p).read()
+widget_block = """        <receiver
+            android:name="com.gingery.wisteria.widget.ReaderWidgetProvider"
+            android:exported="true"
+            android:label="阅读">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/reader_widget_info" />
+        </receiver>
+        <receiver
+            android:name="com.gingery.wisteria.widget.ReaderWidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.gingery.wisteria.widget.PREV" />
+                <action android:name="com.gingery.wisteria.widget.NEXT" />
+                <action android:name="com.gingery.wisteria.widget.FONT_DOWN" />
+                <action android:name="com.gingery.wisteria.widget.FONT_UP" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name="com.gingery.wisteria.widget.ReaderWidgetJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+        <activity
+            android:name="com.gingery.wisteria.widget.ReaderWidgetConfigActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+"""
+def drop_named(xml, tag, name):
+    pattern = rf'\s*<{tag}\b[^>]*android:name="{re.escape(name)}"[^>]*/>'
+    xml = re.sub(pattern, '\n', xml)
+    pattern = rf'\s*<{tag}\b[^>]*android:name="{re.escape(name)}"[^>]*>[\s\S]*?</{tag}>'
+    return re.sub(pattern, '\n', xml)
+
+src = drop_named(src, 'receiver', 'com.gingery.wisteria.widget.ReaderWidgetProvider')
+src = drop_named(src, 'receiver', 'com.gingery.wisteria.widget.ReaderWidgetActionReceiver')
+src = drop_named(src, 'service', 'com.gingery.wisteria.widget.ReaderWidgetJobService')
+src = drop_named(src, 'activity', 'com.gingery.wisteria.widget.ReaderWidgetConfigActivity')
+src = re.sub(r'\s*</intent-filter>\s*</activity>\s*(?=<receiver\b[^>]*ReaderWidgetProvider|</application>)', '\n', src)
+src = re.sub(r'(\s*</application>)', '\n' + widget_block + r'\1', src, count=1)
 open(p, 'w').write(src)
 PY
 
@@ -379,6 +441,13 @@ EXPECTED=(
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptResponsesClient.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ChatGptLoginService.kt"
   "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ReaderKeysPlugin.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/plugins/ReaderWidgetPlugin.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetProvider.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetActionReceiver.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetJobService.kt"
+  "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/widget/ReaderWidgetConfigActivity.kt"
+  "$ANDROID_DIR/app/src/main/res/xml/reader_widget_info.xml"
+  "$ANDROID_DIR/app/src/main/res/layout/reader_widget.xml"
 )
 for f in "${EXPECTED[@]}"; do
   if [ ! -f "$f" ]; then
@@ -395,7 +464,8 @@ for marker in 'registerPlugin(StepCounterPlugin' \
               'registerPlugin(InAppBrowserPlugin' \
               'registerPlugin(LauncherIconPlugin' \
               'registerPlugin(ChatGptAuthPlugin' \
-              'registerPlugin(ReaderKeysPlugin'; do
+              'registerPlugin(ReaderKeysPlugin' \
+              'registerPlugin(ReaderWidgetPlugin'; do
   if ! grep -q "$marker" \
       "$ANDROID_DIR/app/src/main/java/com/gingery/wisteria/MainActivity.kt"; then
     echo "[postsync] ERROR: MainActivity.kt doesn't $marker" >&2

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F5F0FA"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="选择要放上桌面的书"
+        android:textColor="#1A1025"
+        android:textSize="18sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/config_empty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:textColor="#5C4F6E"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <ListView
+        android:id="@+id/config_list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1" />
+
+    <TextView
+        android:id="@+id/config_font_label"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="字号 16"
+        android:textColor="#33283F" />
+
+    <SeekBar
+        android:id="@+id/config_font"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:max="16" />
+
+    <CheckBox
+        android:id="@+id/config_segmented"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="PDF 分段阅读"
+        android:textColor="#33283F" />
+
+    <CheckBox
+        android:id="@+id/config_crop"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="裁切 PDF 白边"
+        android:textColor="#33283F" />
+
+    <Button
+        android:id="@+id/config_save"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="放到桌面" />
+</LinearLayout>

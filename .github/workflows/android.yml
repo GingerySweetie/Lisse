@@ -54,7 +54,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --tests com.gingery.wisteria.plugins.GrokRelayTest assembleDebug
+          ./gradlew :app:testDebugUnitTest assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
