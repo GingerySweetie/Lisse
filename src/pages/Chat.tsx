@@ -9,9 +9,13 @@ import {
   editUserMessage,
   regenerateAssistant,
   switchSibling,
-  letPersonaSpeak,
 } from '../lib/chat';
 import { isGroup } from '../lib/group';
+import {
+  otherGroupSpeakers,
+  resolveGroupSpeakerRoute,
+  runGroupRelay,
+} from '../lib/group-relay';
 import { getActiveBranchFromMessages } from '../lib/branch';
 import MessageBubble from '../components/MessageBubble';
 import HandoffReturnShelf from '../components/HandoffReturnShelf';
@@ -513,17 +517,39 @@ function ChatContent({ conversation, globalRipple }: {
     } else if (!endpointId || !model) {
       return;
     }
-    const ep = clickUsingSubscription
+    let ep = clickUsingSubscription
       ? (endpoints?.find((e) => e.id === endpointId) ??
         SUBSCRIPTION_PLACEHOLDER_ENDPOINT)
       : endpoints?.find((e) => e.id === endpointId);
     if (!ep) return;
+    let firstModel = sendModel ?? model ?? '';
+    if (
+      !clickUsingSubscription &&
+      personaId &&
+      conversation?.personaModels?.[personaId]
+    ) {
+      try {
+        const route = resolveGroupSpeakerRoute({
+          conversation,
+          speakerId: personaId,
+          speakerName: selectedPersona()?.name,
+          endpoints: endpoints ?? [],
+          fallbackEndpoint: ep,
+          fallbackModel: firstModel,
+        });
+        ep = route.endpoint;
+        firstModel = route.model;
+      } catch (err) {
+        alert(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
 
     let conv: Conversation | undefined = clickConversation;
     if (!conv) {
       conv = await createConversation({
         endpointId: ep.id,
-        model: model ?? sendModel ?? '',
+        model: firstModel,
         personaId: personaId ?? undefined,
         styleId: styleId ?? undefined,
       });
@@ -550,7 +576,7 @@ function ChatContent({ conversation, globalRipple }: {
       const firstTurn = await sendMessage({
         conversation: conv,
         endpoint: ep,
-        model: sendModel ?? model ?? '',
+        model: firstModel,
         userText: text,
         attachments,
         persona: selectedPersona(),
@@ -579,47 +605,44 @@ function ChatContent({ conversation, globalRipple }: {
       streamUi.reset();
 
       // In group mode, automatically trigger every other persona to respond in turn.
-      if (isGroup(conv.personaIds) && personas) {
-        const allIds = conv.personaIds ?? [];
-        const otherPersonas = personas.filter(
-          (p) => allIds.includes(p.id) && p.id !== personaId,
-        );
-        // React's conversation snapshot still points to the pre-send leaf.
-        let relayParentId = firstTurn.assistantMessage.id;
-        for (const speaker of otherPersonas) {
-          if (controller.signal.aborted) break;
-          const override = conv.personaModels?.[speaker.id];
-          const epToUse = override
-            ? (endpoints?.find((e) => e.id === override.endpointId) ?? ep)
-            : ep;
-          const modelToUse = override?.model ?? sendModel ?? model ?? '';
-          const speakerOthers = personas.filter(
-            (p) => allIds.includes(p.id) && p.id !== speaker.id,
-          );
-          streamUi.beginTurn();
-          const speakerClawd = trackClawd(speaker.id);
-          const reply = await letPersonaSpeak({
-            conversation: { ...conv, currentLeafId: relayParentId },
-            endpoint: epToUse,
-            model: modelToUse,
-            persona: speaker,
-            style: styleFor(speaker.id),
-            groupOthers: speakerOthers.length > 0 ? speakerOthers : undefined,
-            signal: controller.signal,
-            onDelta: (delta, assistantId) => {
-              speakerClawd.delta(delta);
-              streamUi.appendText(assistantId, delta);
-            },
-            onThinking: (delta, assistantId) => {
-              speakerClawd.thinking();
-              streamUi.appendThinking(assistantId, delta);
-            },
-          });
-          relayParentId = reply.id;
-          streamUi.flushNow();
-          speakerClawd.end();
-          streamUi.reset();
-        }
+      // `conv` is the pre-send snapshot; runGroupRelay chains the actual
+      // assistant ids and refuses to write if the live leaf moved.
+      if (
+        !controller.signal.aborted &&
+        isGroup(conv.personaIds) &&
+        personas
+      ) {
+        let speakerClawd = trackClawd(personaId);
+        await runGroupRelay({
+          conversation: conv,
+          firstAssistant: firstTurn.assistantMessage,
+          speakers: otherGroupSpeakers(personas, conv.personaIds, personaId),
+          personas,
+          endpoints: endpoints ?? [],
+          fallbackEndpoint: ep,
+          fallbackModel: firstModel,
+          styleFor,
+          signal: controller.signal,
+          onSpeakerStart: (speaker) => {
+            streamUi.beginTurn();
+            speakerClawd = trackClawd(speaker.id);
+          },
+          onSpeakerEnd: () => {
+            streamUi.flushNow();
+            speakerClawd.end();
+            streamUi.reset();
+          },
+          onDelta: (delta, assistantId) => {
+            if (controller.signal.aborted) return;
+            speakerClawd.delta(delta);
+            streamUi.appendText(assistantId, delta);
+          },
+          onThinking: (delta, assistantId) => {
+            if (controller.signal.aborted) return;
+            speakerClawd.thinking();
+            streamUi.appendThinking(assistantId, delta);
+          },
+        });
       }
 
       if (!clickUsingSubscription) {

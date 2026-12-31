@@ -42,7 +42,8 @@
     "test:pdf-scan": "node --experimental-strip-types --test scripts/test-pdf-scan.mjs",
     "test:reader": "node --experimental-strip-types --test scripts/test-reader.mjs",
     "test:reader-widget": "node --experimental-strip-types --test scripts/test-reader-widget.mjs",
-    "test:chatgpt-subscription": "node --experimental-strip-types --test scripts/test-chatgpt-subscription.mjs"
+    "test:chatgpt-subscription": "node --experimental-strip-types --test scripts/test-chatgpt-subscription.mjs",
+    "test:group-relay": "node --experimental-strip-types --import ./scripts/register-ts-ext.mjs --test scripts/test-group-relay.mjs"
   },
   "dependencies": {
     "@capacitor/app": "8.1.0",
