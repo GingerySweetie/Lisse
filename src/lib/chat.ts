@@ -1205,10 +1205,27 @@ async function deepestDescendant(start: Message): Promise<Message> {
   }
 }
 
+export class StaleConversationLeafError extends Error {
+  constructor() {
+    super('conversation leaf changed');
+    this.name = 'StaleConversationLeafError';
+  }
+}
+
+function abortError(): Error {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
 /**
  * Group mode: trigger another assistant turn from a specific persona without
  * a new user message. The persona "speaks up" given the current transcript.
  * Used by the 'Let [persona] speak' button to drive AI-to-AI chatter.
+ *
+ * When `expectedLeafId` is set (automatic group relay), the write is refused
+ * if the live conversation leaf moved — stop / branch switch / resend must
+ * not let a late speaker steal the current branch.
  */
 export async function letPersonaSpeak(opts: {
   conversation: Conversation;
@@ -1220,6 +1237,8 @@ export async function letPersonaSpeak(opts: {
   onDelta?: (delta: string, assistantMessageId: string) => void;
   onThinking?: (delta: string, assistantMessageId: string) => void;
   signal?: AbortSignal;
+  /** Relay guard: live currentLeafId must still be this id before writing. */
+  expectedLeafId?: string | null;
 }): Promise<Message> {
   const {
     conversation,
@@ -1231,10 +1250,21 @@ export async function letPersonaSpeak(opts: {
     onDelta,
     onThinking,
     signal,
+    expectedLeafId,
   } = opts;
 
-  const branch = await getActiveBranch(conversation);
+  const guarded = expectedLeafId !== undefined;
+  if (guarded && signal?.aborted) throw abortError();
+
+  const leafConversation =
+    expectedLeafId !== undefined
+      ? { ...conversation, currentLeafId: expectedLeafId }
+      : conversation;
+  const branch = await getActiveBranch(leafConversation);
   const parentId = branch.at(-1)?.id ?? null;
+  if (guarded && parentId !== expectedLeafId) {
+    throw new StaleConversationLeafError();
+  }
   const now = Date.now();
   const conversationSnapshot = snapshotConversationRoute(conversation) ?? conversation;
   const route = freezeTurnRoute({
@@ -1257,6 +1287,13 @@ export async function letPersonaSpeak(opts: {
   };
 
   await db.transaction('rw', db.messages, db.conversations, async () => {
+    if (guarded && signal?.aborted) throw abortError();
+    if (guarded) {
+      const live = await db.conversations.get(conversation.id);
+      if (!live || live.currentLeafId !== expectedLeafId) {
+        throw new StaleConversationLeafError();
+      }
+    }
     await db.messages.add(newAssistant);
     if (parentId) {
       await db.messages.update(parentId, { activeChildId: newAssistant.id });
@@ -1281,7 +1318,7 @@ export async function letPersonaSpeak(opts: {
     signal,
   });
 
-  return newAssistant;
+  return (await db.messages.get(newAssistant.id)) ?? newAssistant;
 }
 
 export async function createConversation(opts?: {
