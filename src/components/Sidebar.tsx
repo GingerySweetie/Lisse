@@ -536,7 +536,6 @@ export default function Sidebar({ onNavigate, ripple }: { onNavigate?: () => voi
           {!navCollapsed && (
             <div className="pb-5">
               {[
-                { to: '/home', glyph: '⌂', label: '玄関' },
                 { to: '/search', glyph: '⌕', label: '搜索' },
                 { to: '/circle', glyph: '○', label: 'OnlyCircle' },
                 { to: '/travel', glyph: '☁', label: '阳台' },
